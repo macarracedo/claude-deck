@@ -1,0 +1,22 @@
+{
+  "Name": "Claude Deck",
+  "Description": "Monitor and control Claude Desktop sessions from your Ulanzi D200X",
+  "Actions": {
+    "AgentStatus": {
+      "Name": "Agent Status",
+      "Tooltip": "Shows the current status of a Claude session"
+    },
+    "TokenCounter": {
+      "Name": "Token Counter",
+      "Tooltip": "Displays token usage for the current session or daily total"
+    },
+    "QuickAction": {
+      "Name": "Quick Action",
+      "Tooltip": "Trigger actions: new chat, approve tool use, cancel"
+    },
+    "SessionInfo": {
+      "Name": "Session Info",
+      "Tooltip": "Shows session name, model, and elapsed time"
+    }
+  }
+}

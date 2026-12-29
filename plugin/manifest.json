@@ -1,0 +1,74 @@
+{
+  "Name": "Claude Deck",
+  "Author": "claude-deck contributors",
+  "Version": "0.2.0",
+  "Description": "Monitor Claude usage and sessions from your Ulanzi D200X. See quota usage, active sessions, and trigger quick actions.",
+  "Icon": "assets/icons/plugin-icon",
+  "URL": "https://github.com/manucouto1/claude-deck",
+  "Category": "AI Tools",
+  "CategoryIcon": "assets/icons/category-icon",
+  "UUID": "com.claudedeck.ulanzistudio.claudedeck",
+  "Type": "JavaScript",
+  "CodePath": "plugin/app.html",
+  "CodePathMac": "",
+  "CodePathWin": "",
+  "PrivateAPI": false,
+  "Software": {
+    "MinimumVersion": "2.0.0"
+  },
+  "OS": [
+    {
+      "Platform": "windows",
+      "MinimumVersion": "10"
+    },
+    {
+      "Platform": "mac",
+      "MinimumVersion": "10.11"
+    }
+  ],
+  "Actions": [
+    {
+      "Name": "Agent Status",
+      "UUID": "com.claudedeck.ulanzistudio.claudedeck.agentstatus",
+      "Tooltip": "Shows Claude status and connection indicator",
+      "Icon": "assets/icons/agent-status",
+      "PropertyInspectorPath": "property-inspector/agent-status/inspector.html",
+      "States": [
+        { "Image": "assets/icons/state-idle", "Name": "Idle" },
+        { "Image": "assets/icons/state-thinking", "Name": "Active" },
+        { "Image": "assets/icons/state-done", "Name": "Done" },
+        { "Image": "assets/icons/state-error", "Name": "Error" }
+      ]
+    },
+    {
+      "Name": "Token Counter",
+      "UUID": "com.claudedeck.ulanzistudio.claudedeck.tokencounter",
+      "Tooltip": "Displays quota usage percentage and remaining messages",
+      "Icon": "assets/icons/token-counter",
+      "PropertyInspectorPath": "property-inspector/agent-status/inspector.html",
+      "States": [
+        { "Image": "assets/icons/token-counter", "Name": "Default" }
+      ]
+    },
+    {
+      "Name": "Quick Action",
+      "UUID": "com.claudedeck.ulanzistudio.claudedeck.quickaction",
+      "Tooltip": "Trigger quick actions: refresh data, etc.",
+      "Icon": "assets/icons/quick-action",
+      "PropertyInspectorPath": "property-inspector/agent-status/inspector.html",
+      "States": [
+        { "Image": "assets/icons/quick-action", "Name": "Default" }
+      ]
+    },
+    {
+      "Name": "Session Info",
+      "UUID": "com.claudedeck.ulanzistudio.claudedeck.sessioninfo",
+      "Tooltip": "Shows session count and usage dashboard on the wide LCD key",
+      "Icon": "assets/icons/session-info",
+      "PropertyInspectorPath": "property-inspector/agent-status/inspector.html",
+      "States": [
+        { "Image": "assets/icons/session-info", "Name": "Default" }
+      ]
+    }
+  ]
+}

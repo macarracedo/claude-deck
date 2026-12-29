@@ -1,0 +1,22 @@
+{
+  "bridge": {
+    "port": 17824,
+    "host": "127.0.0.1"
+  },
+  "providers": {
+    "sessionKey": "",
+    "oauthToken": "",
+    "apiKey": "",
+    "orgId": "",
+    "pollInterval": 60000
+  },
+  "localSessions": {
+    "enabled": true,
+    "pollInterval": 5000,
+    "customPaths": []
+  },
+  "display": {
+    "theme": "dark",
+    "refreshRate": 2000
+  }
+}
