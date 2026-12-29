@@ -201,6 +201,10 @@ export function getSettingsHTML() {
         <span class="status-label">Data Source</span>
         <span class="status-value" id="st-source">-</span>
       </div>
+      <div class="status-row" id="st-error-row" style="display:none">
+        <span class="status-label">Error</span>
+        <span class="status-value status-warn" id="st-error" style="font-size:0.8rem;max-width:65%;text-align:right">-</span>
+      </div>
       <div class="status-row">
         <span class="status-label">Plan</span>
         <span class="status-value" id="st-plan">-</span>
@@ -257,14 +261,22 @@ export function getSettingsHTML() {
       <div class="field">
         <label>OAuth Token</label>
         <input type="password" id="in-oauth" placeholder="oauth-token-...">
-        <p class="hint">From Claude Code CLI. Run <code>claude auth status</code> to check.</p>
+        <p class="hint">From Claude Code CLI. Auto-refreshes with <code>claude auth login</code>.</p>
         <details class="instructions">
-          <summary>How to get it</summary>
+          <summary>How to get it (step by step)</summary>
           <ol>
-            <li>Install Claude Code CLI: <code>npm install -g @anthropic-ai/claude-code</code></li>
-            <li>Run <code>claude auth login</code> and follow the browser flow</li>
-            <li>The token is stored automatically; Claude Deck will find it</li>
+            <li>Install Claude Code CLI if you haven't: <code>npm install -g @anthropic-ai/claude-code</code></li>
+            <li>Run <code>claude auth login</code> in your terminal — a browser window will open</li>
+            <li>Authorize the app in the browser and return to your terminal</li>
+            <li>Run <code>claude auth status</code> to verify the login worked</li>
+            <li>The OAuth token is stored at <code>%APPDATA%\\claude\\credentials.json</code> (Windows) or <code>~/.config/claude/credentials.json</code> (Linux/Mac)</li>
+            <li>Open that file and copy the <code>oauth_token</code> value</li>
+            <li>Paste it here</li>
           </ol>
+          <p style="margin-top:0.5rem;color:#888;font-size:0.8rem">
+            <strong>Tip:</strong> You can also run this in PowerShell to see the token:<br>
+            <code style="display:block;margin-top:0.3rem">Get-Content "$env:APPDATA\\claude\\credentials.json" | ConvertFrom-Json | Select-Object -ExpandProperty oauth_token</code>
+          </p>
         </details>
       </div>
 
@@ -336,6 +348,20 @@ export function getSettingsHTML() {
         document.getElementById('st-source').className = 'status-value ' +
           (tokens.source && tokens.source !== 'none' ? 'status-ok' : 'status-warn');
         document.getElementById('st-plan').textContent = tokens.plan || '-';
+
+        // Show error if any
+        const errorEl = document.getElementById('st-error-row');
+        if (tokens.source === 'none' && tokens.error) {
+          errorEl.style.display = 'flex';
+          document.getElementById('st-error').textContent = tokens.error.error || tokens.message || 'Unknown error';
+          document.getElementById('st-error').className = 'status-value status-warn';
+        } else if (tokens.source === 'none' && tokens.message) {
+          errorEl.style.display = 'flex';
+          document.getElementById('st-error').textContent = tokens.message;
+          document.getElementById('st-error').className = 'status-value status-warn';
+        } else {
+          errorEl.style.display = 'none';
+        }
 
         // Session (5h) usage
         const sPct = tokens.sessionPercent ?? tokens.percentUsed ?? 0;
@@ -411,8 +437,18 @@ export function getSettingsHTML() {
           document.getElementById('in-session').value = '';
           document.getElementById('in-oauth').value = '';
           document.getElementById('in-apikey').value = '';
-          // Wait a moment and refresh status
-          setTimeout(loadStatus, 2000);
+          // Wait for the fetch to complete, then check for errors
+          setTimeout(async () => {
+            await loadStatus();
+            const tokens = await fetch(BASE + '/api/tokens').then(r => r.json());
+            if (tokens.source && tokens.source !== 'none') {
+              showToast('Connected! Data is flowing.', 'success');
+            } else if (tokens.error?.error) {
+              showToast('Error: ' + tokens.error.error, 'error');
+            } else {
+              showToast('Saved but no data yet — check the error above', 'error');
+            }
+          }, 3000);
         } else {
           showToast('Could not save config', 'error');
         }

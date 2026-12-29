@@ -26,6 +26,7 @@ export class AnthropicApiProvider {
     this.pollInterval = config.pollInterval || 60000; // 1 minute
     this._timer = null;
     this._lastData = null;
+    this._lastError = null;
     this._listeners = [];
   }
 
@@ -55,15 +56,31 @@ export class AnthropicApiProvider {
             try {
               resolve({ ok: true, data: JSON.parse(data) });
             } catch (e) {
-              resolve({ ok: false, error: `Parse error: ${e.message}` });
+              resolve({ ok: false, error: `Parse error: ${e.message}`, body: data.substring(0, 300) });
             }
           } else {
-            resolve({ ok: false, status: res.statusCode, error: `HTTP ${res.statusCode}` });
+            // Detect Cloudflare challenge vs real API error
+            const isCloudflare = data.includes('Just a moment') || data.includes('cf-browser-verification') || data.includes('cloudflare');
+            const bodyPreview = data.substring(0, 300);
+            let errorMsg = `HTTP ${res.statusCode}`;
+            if (isCloudflare) {
+              errorMsg = `Cloudflare blocked (HTTP ${res.statusCode}) — your network/IP may be flagged. Try refreshing your sessionKey.`;
+            } else if (res.statusCode === 401) {
+              errorMsg = 'Session key expired or invalid (HTTP 401). Get a fresh one from claude.ai cookies.';
+            } else if (res.statusCode === 403) {
+              errorMsg = `Access denied (HTTP 403). Session key may be expired or invalid.`;
+            }
+            console.log(`[api] Request to ${urlPath} failed: ${errorMsg}`);
+            console.log(`[api] Response body preview: ${bodyPreview.replace(/\n/g, ' ').substring(0, 200)}`);
+            resolve({ ok: false, status: res.statusCode, error: errorMsg, isCloudflare, body: bodyPreview });
           }
         });
       });
-      req.on('error', (e) => resolve({ ok: false, error: `Network: ${e.message}` }));
-      req.setTimeout(10000, () => { req.destroy(); resolve({ ok: false, error: 'Timeout' }); });
+      req.on('error', (e) => {
+        console.log(`[api] Network error on ${urlPath}: ${e.message}`);
+        resolve({ ok: false, error: `Network error: ${e.message}` });
+      });
+      req.setTimeout(10000, () => { req.destroy(); resolve({ ok: false, error: 'Request timed out (10s)' }); });
       req.end();
     });
   }
@@ -78,11 +95,14 @@ export class AnthropicApiProvider {
     // Step 1: Get organization ID
     const orgsResult = await this._claudeRequest('/api/organizations');
     if (!orgsResult.ok) {
-      if (orgsResult.status === 401 || orgsResult.status === 403) {
-        console.log('[api] sessionKey is invalid or expired. Get a fresh one from claude.ai cookies.');
-      } else {
-        console.log(`[api] Failed to fetch organizations: ${orgsResult.error}`);
-      }
+      this._lastError = {
+        step: 'organizations',
+        error: orgsResult.error,
+        status: orgsResult.status || null,
+        isCloudflare: orgsResult.isCloudflare || false,
+        time: new Date().toISOString()
+      };
+      console.log(`[api] ❌ Failed to fetch organizations: ${orgsResult.error}`);
       return null;
     }
 
@@ -105,10 +125,19 @@ export class AnthropicApiProvider {
     // Step 2: Get usage data
     const usageResult = await this._claudeRequest(`/api/organizations/${orgId}/usage`);
     if (!usageResult.ok) {
-      console.log(`[api] Failed to fetch usage: ${usageResult.error}`);
+      this._lastError = {
+        step: 'usage',
+        error: usageResult.error,
+        status: usageResult.status || null,
+        isCloudflare: usageResult.isCloudflare || false,
+        time: new Date().toISOString()
+      };
+      console.log(`[api] ❌ Failed to fetch usage: ${usageResult.error}`);
       return null;
     }
 
+    // Success — clear errors
+    this._lastError = null;
     return this._normalizeClaudeAiUsage(usageResult.data, orgName);
   }
 
@@ -178,7 +207,11 @@ export class AnthropicApiProvider {
     }
 
     // Fallback: return last known or empty
-    return this._lastData || this._emptyUsage();
+    const empty = this._emptyUsage();
+    if (!this.sessionKey && !this.oauthToken && !this.apiKey) {
+      this._lastError = { step: 'config', error: 'No credentials configured. Add a sessionKey, OAuth token, or API key.', time: new Date().toISOString() };
+    }
+    return this._lastData || empty;
   }
 
   /**

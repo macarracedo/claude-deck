@@ -145,7 +145,8 @@ const routes = {
         used: 0, limit: 0, remaining: 0, percentUsed: 0,
         resetAt: null, plan: 'unknown',
         source: 'none',
-        message: 'No API data yet. Configure credentials in ~/.claude-deck/config.json',
+        error: apiProvider._lastError || null,
+        message: apiProvider._lastError?.error || 'No API data yet. Configure credentials in ~/.claude-deck/config.json',
         configPath: getConfigPath()
       });
     }
@@ -196,11 +197,12 @@ const routes = {
       apiProvider.fetch().then(data => {
         if (data && data.source !== 'none') {
           apiUsage = data;
-          console.log(`[bridge] Credentials saved — data source: ${data.source}`);
+          console.log(`[bridge] ✅ Credentials saved — data source: ${data.source}`);
         } else {
-          console.log('[bridge] Credentials saved but fetch returned no data — check if the key is valid');
+          const err = apiProvider._lastError;
+          console.log(`[bridge] ⚠️ Credentials saved but fetch failed: ${err?.error || 'unknown reason'}`);
         }
-      }).catch(e => { console.log(`[bridge] Credential test failed: ${e.message}`); });
+      }).catch(e => { console.log(`[bridge] ❌ Credential test failed: ${e.message}`); });
       // Start polling if provider wasn't running
       if (!apiProvider._timer && (config.providers.sessionKey || config.providers.oauthToken || config.providers.apiKey)) {
         apiProvider.start();
