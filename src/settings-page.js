@@ -125,7 +125,7 @@ export function getSettingsHTML() {
   <div class="container">
     <header>
       <div>
-        <h1>Claude Deck <span class="badge">v0.3.0</span></h1>
+        <h1>Claude Deck <span class="badge">v0.3.1</span></h1>
         <p class="subtitle">Multi-provider AI quota bar for Ulanzi D200X — Claude &amp; Antigravity CLI</p>
       </div>
       <div class="btn-row">

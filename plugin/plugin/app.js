@@ -70,9 +70,10 @@ let bridgeProcess = null;
 let lastBridgeStart = 0;
 
 /** Start our own bridge, unless the user points to one on another machine. */
-function ensureBridge() {
+function ensureBridge(failedUrl) {
   if (bridgeProcess || Date.now() - lastBridgeStart < BRIDGE_RETRY_MS) return;
-  const url = URL.canParse(getBridgeUrl()) ? new URL(getBridgeUrl()) : null;
+  if (failedUrl !== getBridgeUrl()) return; // the setting changed meanwhile; the new URL gets its own poll
+  const url = URL.canParse(failedUrl) ? new URL(failedUrl) : null;
   if (!url || !['127.0.0.1', 'localhost'].includes(url.hostname)) return;
 
   // Bundled as bridge/ when installed, src/ when running from the repo.
@@ -100,14 +101,15 @@ function ensureBridge() {
 }
 
 async function pollBridge() {
+  const url = getBridgeUrl();
   try {
-    const res = await fetch(`${getBridgeUrl()}/api/providers`, { signal: AbortSignal.timeout(POLL_TIMEOUT) });
+    const res = await fetch(`${url}/api/providers`, { signal: AbortSignal.timeout(POLL_TIMEOUT) });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     providersData = await res.json();
     bridgeConnected = true;
   } catch {
     bridgeConnected = false;
-    ensureBridge();
+    ensureBridge(url);
   }
   renderAll();
 }

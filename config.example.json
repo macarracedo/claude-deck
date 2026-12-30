@@ -8,7 +8,7 @@
     "oauthToken": "",
     "apiKey": "",
     "orgId": "",
-    "pollInterval": 60000
+    "pollInterval": 300000
   },
   "localSessions": {
     "enabled": true,

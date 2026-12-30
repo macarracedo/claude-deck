@@ -24,7 +24,7 @@ const DEFAULTS = {
     oauthToken: null,         // explicit OAuth token override
     apiKey: null,             // Anthropic API key
     orgId: null,              // Anthropic org ID
-    pollInterval: 60000,      // 1 minute for API polling
+    pollInterval: 300000,     // 5 minutes, also the minimum (Anthropic rate-limits it)
     autoReadClaudeCredentials: true, // auto-read ~/.claude/.credentials.json
     antigravity: {
       enabled: true,

@@ -140,6 +140,10 @@ function normalizeClaudeUsagePayload(raw, { source, providerName, organization =
   };
 }
 
+const MIN_POLL_INTERVAL = 5 * 60000;
+const FRESH_MS = 60000;
+const CACHE_MAX_AGE = 60 * 60000;
+
 export class AnthropicApiProvider {
   constructor(config = {}) {
     this.sessionKey = config.sessionKey || null;
@@ -147,7 +151,11 @@ export class AnthropicApiProvider {
     this.apiKey = config.apiKey || null;
     this.orgId = config.orgId || null;
     this.autoReadClaudeCredentials = config.autoReadClaudeCredentials !== false;
-    this.pollInterval = config.pollInterval || 60000;
+    // Anthropic rate-limits this endpoint: polling every minute gets mostly HTTP 429.
+    this.pollInterval = Math.max(config.pollInterval || 0, MIN_POLL_INTERVAL);
+    this.cachePath = config.cachePath || null; // last reading, shown after a restart until the next one
+    this._lastSuccess = 0;
+    this._failures = 0;
     this._timer = null;
     this._lastData = null;
     this._lastError = null;
@@ -296,7 +304,7 @@ export class AnthropicApiProvider {
           'Authorization': `Bearer ${token}`,
           'Accept': 'application/json',
           'anthropic-beta': 'oauth-2025-04-20',
-          'User-Agent': 'claude-deck/0.3.0'
+          'User-Agent': 'claude-deck/0.3.1'
         }
       };
 
@@ -362,9 +370,48 @@ export class AnthropicApiProvider {
   }
 
   /**
-   * Fetch usage data, trying all available methods in priority order
+   * Latest usage. A reading under a minute old is returned as is unless `force` is set.
    */
-  async fetch() {
+  async fetch({ force = false } = {}) {
+    if (!force && this._lastData && Date.now() - this._lastSuccess < FRESH_MS) return this._lastData;
+    const data = await this._fetchNow();
+    if (data.status === 'connected' && !data.stale) {
+      this._lastSuccess = Date.now();
+      this._failures = 0;
+      this._saveCache(data);
+    } else {
+      this._failures++;
+    }
+    return data;
+  }
+
+  _saveCache(data) {
+    if (!this.cachePath) return;
+    try {
+      const { raw, organization, ...rest } = data;
+      fs.writeFileSync(this.cachePath, JSON.stringify(rest));
+    } catch { /* only a convenience */ }
+  }
+
+  _loadCache() {
+    if (!this.cachePath || this._lastData) return;
+    try {
+      const data = JSON.parse(fs.readFileSync(this.cachePath, 'utf-8'));
+      if (Date.now() - new Date(data.timestamp).getTime() < CACHE_MAX_AGE) {
+        this._lastData = data;
+        this._notify(data);
+      }
+    } catch { /* no cache yet */ }
+  }
+
+  /** After a failure retry in 1, 2, 4... minutes, never slower than the normal interval. */
+  _nextDelay() {
+    if (this._failures === 0) return this.pollInterval;
+    return Math.min(this.pollInterval, 60000 * 2 ** (this._failures - 1));
+  }
+
+  /** Try all available methods in priority order */
+  async _fetchNow() {
     // 1. Explicit OAuth token override
     if (this.oauthToken) {
       const data = await this.fetchWithOAuth(this.oauthToken, { source: 'oauth-config' });
@@ -426,14 +473,19 @@ export class AnthropicApiProvider {
 
   start() {
     if (this._timer) return this;
-    this.fetch();
-    this._timer = setInterval(() => this.fetch(), this.pollInterval);
+    this._loadCache();
+    const run = async () => {
+      const timer = this._timer;
+      await this.fetch().catch((e) => { this._failures++; console.log(`[claude] ${e.message}`); });
+      if (this._timer === timer) this._timer = setTimeout(run, this._nextDelay()); // unless stopped meanwhile
+    };
+    this._timer = setTimeout(run, 0);
     return this;
   }
 
   stop() {
     if (this._timer) {
-      clearInterval(this._timer);
+      clearTimeout(this._timer);
       this._timer = null;
     }
   }

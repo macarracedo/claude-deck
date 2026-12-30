@@ -1,6 +1,6 @@
 {
   "name": "claude-deck",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Multi-provider AI quota & session dashboard (Claude + Antigravity CLI) for Ulanzi D200X",
   "type": "module",
   "main": "src/bridge-server.js",

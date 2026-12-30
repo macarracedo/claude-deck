@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
 import '../plugin/plugin/settings.js';
 import { buildPlugin } from '../scripts/build-plugin.js';
+import { AnthropicApiProvider } from '../src/providers/anthropic-api.js';
 import { renderQuota } from '../plugin/plugin/render.js';
 
 const { APP_ID, normalize, pressAction } = globalThis.ClaudeDeckSettings;
@@ -88,8 +89,39 @@ test('urgent picks the provider and window closest to the limit', () => {
   assert.match(svg, /7d USED/);
 });
 
+// ─── Claude polling ──────────────────────────────────────────────
+test('Claude polling backs off, reuses fresh readings and survives a restart', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-deck-cache-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const cachePath = path.join(dir, 'usage.json');
+  const good = { status: 'connected', timestamp: new Date().toISOString(), organization: 'me@example.com', session: { percentUsed: 5 } };
+
+  const p = new AnthropicApiProvider({ pollInterval: 60000, cachePath });
+  let calls = 0;
+  let result = { status: 'error' };
+  p._fetchNow = async () => { calls++; if (result.status === 'connected') p._lastData = result; return result; };
+
+  const delays = [];
+  for (let i = 0; i < 5; i++) { await p.fetch(); delays.push(p._nextDelay() / 60000); }
+  assert.deepEqual(delays, [1, 2, 4, 5, 5]);
+
+  result = good;
+  await p.fetch();
+  assert.equal(p._nextDelay(), 5 * 60000);
+  await p.fetch();
+  assert.equal(calls, 6, 'a fresh reading is reused');
+  await p.fetch({ force: true });
+  assert.equal(calls, 7);
+
+  assert.doesNotMatch(fs.readFileSync(cachePath, 'utf-8'), /example\.com/);
+  const restarted = new AnthropicApiProvider({ cachePath });
+  restarted._loadCache();
+  assert.equal(restarted.getLastData().session.percentUsed, 5);
+});
+
 // ─── Plugin process ──────────────────────────────────────────────
 let studio, bridge, plugin, socket;
+const mockHome = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-deck-home-'));
 let refreshStale = false, stale = false;
 const messages = [];
 
@@ -134,7 +166,10 @@ before(async () => {
     });
   });
   const app = fileURLToPath(new URL('../plugin/plugin/app.js', import.meta.url));
-  plugin = spawn(process.execPath, [app, '127.0.0.1', String(studio.address().port), 'en'], { stdio: 'ignore' });
+  plugin = spawn(process.execPath, [app, '127.0.0.1', String(studio.address().port), 'en'], {
+    stdio: 'ignore',
+    env: { ...process.env, HOME: mockHome, USERPROFILE: mockHome }
+  });
   await until(() => messages.some((m) => m.cmd === 'getGlobalSettings'), 'plugin to connect');
 });
 
@@ -144,6 +179,7 @@ after(() => {
   studio?.close();
   bridge?.closeAllConnections();
   bridge?.close();
+  fs.rmSync(mockHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 });
 
 test('cycling button turns pages, persists the page and wraps', async () => {

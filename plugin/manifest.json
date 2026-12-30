@@ -1,7 +1,7 @@
 {
   "Name": "Claude Deck",
   "Author": "claude-deck contributors",
-  "Version": "0.3.0",
+  "Version": "0.3.1",
   "Description": "Multi-provider AI quota bar (Claude & Antigravity CLI) for your Ulanzi D200X.",
   "Icon": "assets/icons/plugin-icon",
   "URL": "https://github.com/macarracedo/claude-deck",

@@ -1,16 +1,17 @@
 /**
- * Claude Deck Bridge Server v0.3.0
+ * Claude Deck Bridge Server v0.3.1
  *
  * Multi-provider CodexBar-style HTTP bridge between AI usage providers
  * (Claude, Antigravity CLI, local sessions) and the Ulanzi Studio D200X plugin.
  */
 
 import http from 'node:http';
+import path from 'node:path';
 import { loadConfig, saveConfig, getConfigPath } from './config.js';
 import { AnthropicApiProvider, AntigravityProvider, LocalSessionsProvider } from './providers/index.js';
 import { getSettingsHTML } from './settings-page.js';
 
-const VERSION = '0.3.0';
+const VERSION = '0.3.1';
 const config = loadConfig();
 
 // Provider state
@@ -25,7 +26,8 @@ const claudeProvider = new AnthropicApiProvider({
   apiKey: config.providers.apiKey,
   orgId: config.providers.orgId,
   autoReadClaudeCredentials: config.providers.autoReadClaudeCredentials,
-  pollInterval: config.providers.pollInterval
+  pollInterval: config.providers.pollInterval,
+  cachePath: path.join(path.dirname(getConfigPath()), 'claude-usage.json')
 });
 
 const antigravityProvider = new AntigravityProvider({
@@ -235,9 +237,9 @@ function readBody(req) {
   });
 }
 
-async function refreshAll() {
+async function refreshAll(options) {
   const [c, a] = await Promise.all([
-    claudeProvider.fetch(),
+    claudeProvider.fetch(options),
     antigravityProvider.enabled ? antigravityProvider.fetch() : Promise.resolve(null)
   ]);
   if (c && c.source !== 'none') claudeData = c;
@@ -419,7 +421,7 @@ const routes = {
     if (body.display) Object.assign(config.display, body.display);
 
     const saved = saveConfig(config);
-    const refreshed = await refreshAll();
+    const refreshed = await refreshAll({ force: true }); // credentials may have changed
     json(res, { saved, configPath: getConfigPath(), providers: refreshed.providers });
   },
 

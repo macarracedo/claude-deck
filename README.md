@@ -27,31 +27,18 @@ Live usage limits for **Claude** and **Antigravity CLI** on physical keys, so yo
 
 You need [Ulanzi Studio](https://www.ulanzi.com/) and a login in [Claude Code](https://claude.com/claude-code). You don't need Node.js or Git.
 
-### Windows
+1. Download [**claude-deck.zip**](https://github.com/macarracedo/claude-deck/releases/latest/download/claude-deck.zip).
+2. Open the plugins folder. On Windows, press <kbd>Win</kbd>+<kbd>R</kbd> and paste:
 
-1. Open PowerShell and run:
-
-   ```powershell
-   irm https://raw.githubusercontent.com/macarracedo/claude-deck/main/install.ps1 | iex
+   ```
+   %APPDATA%\Ulanzi\UlanziDeck\Plugins
    ```
 
-2. Quit Ulanzi Studio from its tray icon and open it again.
-3. Find **Claude Deck** in the action list and drag a button onto a key.
+   On macOS (not tested yet, reports welcome) it is `~/Library/Application Support/Ulanzi/UlanziDeck/Plugins`.
+3. Drag the `com.claudedeck.ulanzistudio.claudedeck.ulanziPlugin` folder from the zip into it.
+4. Quit Ulanzi Studio from its tray icon and open it again. **Claude Deck** is now in the action list.
 
-To update, run the same command again.
-
-<details>
-<summary><b>Manual install (Windows or macOS)</b></summary>
-
-1. Download `claude-deck.zip` from the [latest release](https://github.com/macarracedo/claude-deck/releases/latest).
-2. Extract the `com.claudedeck.ulanzistudio.claudedeck.ulanziPlugin` folder into:
-   - Windows: `%APPDATA%\Ulanzi\UlanziDeck\Plugins`
-   - macOS: `~/Library/Application Support/Ulanzi/UlanziDeck/Plugins`
-3. Restart Ulanzi Studio.
-
-macOS has not been tested yet. Reports are welcome.
-
-</details>
+To update, do the same and replace the old folder.
 
 ## Set up your keys
 
@@ -86,7 +73,7 @@ Open <http://127.0.0.1:17824/settings>, or press a Quick Action key set to **Ope
 
 <img src="docs/images/dashboard.png" alt="Claude Deck web dashboard" width="720">
 
-If you don't use Claude Code, you can enter a claude.ai session key here instead:
+Claude Code's login is the recommended way to connect. You can also enter a claude.ai session key here, but claude.ai currently rejects it from the Node.js version inside Ulanzi Studio. It only works if you [run the bridge yourself](#development) with a recent Node.js:
 
 <img src="docs/images/credentials.png" alt="Credential settings in the dashboard" width="640">
 
@@ -104,6 +91,7 @@ If you don't use Claude Code, you can enter a claude.ai session key here instead
 | Claude Deck is not in the action list | Quit Ulanzi Studio from the tray icon, not just its window, and open it again |
 | Keys show **OFFLINE** | Wait a few seconds after startup, then check `~/.claude-deck/bridge.log` |
 | Claude shows `—` | Run `claude` once to renew your login, then press Refresh |
+| Numbers lag a little | Claude usage updates every 5 minutes, because Anthropic limits how often it can be read |
 | Antigravity shows `—` | Check that `agy usage --json` works in a terminal, or set its path in the dashboard |
 
 Still stuck? [Open an issue](https://github.com/macarracedo/claude-deck/issues).
