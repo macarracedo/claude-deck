@@ -1,7 +1,7 @@
 /**
  * Quick test: does your sessionKey work against claude.ai?
  *
- * Usage: node test-sessionkey.js
+ * Usage: node scripts/test-sessionkey.js
  *
  * Reads sessionKey from ~/.claude-deck/config.json
  */

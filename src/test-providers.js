@@ -1,69 +1,59 @@
 #!/usr/bin/env node
 /**
- * Test script for Claude Deck providers
- * Run: node src/test-providers.js
+ * Test script for Claude Deck multi-provider suite
+ * Run: npm test
  */
 
 import { loadConfig } from './config.js';
-import { AnthropicApiProvider } from './providers/anthropic-api.js';
-import { LocalSessionsProvider } from './providers/local-sessions.js';
+import { AnthropicApiProvider, AntigravityProvider, LocalSessionsProvider } from './providers/index.js';
 
 const config = loadConfig();
 
-console.log('🧪 Claude Deck Provider Test\n');
+console.log('🧪 Claude Deck Multi-Provider Test\n');
 
 // Test 1: Local sessions
-console.log('─── Local Sessions Provider ───');
-const local = new LocalSessionsProvider({
-  paths: config.localSessions.customPaths
-});
-
-const searchPaths = local.getSearchPaths();
-console.log(`Search paths found: ${searchPaths.length}`);
-for (const p of searchPaths) console.log(`  📁 ${p}`);
-
+console.log('─── Local Sessions (Claude) ───');
+const local = new LocalSessionsProvider({ paths: config.localSessions.customPaths });
 const scanResult = local.scan();
-console.log(`\nSessions found: ${scanResult.totalSessions}`);
-console.log(`Active (last 5 min): ${scanResult.activeSessions}`);
+console.log(`Sessions found: ${scanResult.totalSessions} (${scanResult.activeSessions} active)`);
 console.log(`Sources: ${scanResult.sources.join(', ') || 'none'}`);
-if (scanResult.tokens.total > 0) {
-  console.log(`Tokens: ${scanResult.tokens.totalIn} in / ${scanResult.tokens.totalOut} out`);
-}
-for (const s of scanResult.sessions.slice(0, 5)) {
-  console.log(`  - [${s.source}] ${s.id.substring(0, 20)}... (${s.project || s.conversations + ' convos'})`);
-}
+console.log(`Tokens: ${scanResult.tokens.total.toLocaleString()} total (${scanResult.tokens.totalIn} in / ${scanResult.tokens.totalOut} out / ${scanResult.tokens.cacheRead} cache read / ${scanResult.tokens.cacheWrite} cache write)`);
 
-// Test 2: API provider
-console.log('\n─── Anthropic API Provider ───');
-const hasCredentials = config.providers.sessionKey || config.providers.oauthToken || config.providers.apiKey;
-
-if (hasCredentials) {
-  const api = new AnthropicApiProvider({
-    sessionKey: config.providers.sessionKey,
-    oauthToken: config.providers.oauthToken,
-    apiKey: config.providers.apiKey,
-  });
-
-  console.log('Credentials configured ✅');
-  console.log('Attempting API fetch...');
-
-  try {
-    const result = await api.fetch();
-    console.log(`\nPlan: ${result.plan}`);
-    console.log(`Source: ${result.source}`);
-    console.log(`Messages used: ${result.usage.messagesUsed}/${result.usage.messagesLimit}`);
-    console.log(`Remaining: ${result.usage.messagesRemaining}`);
-    console.log(`Usage: ${result.usage.percentUsed.toFixed(1)}%`);
-    console.log(`Resets at: ${result.usage.resetAt || 'unknown'}`);
-  } catch (e) {
-    console.log(`❌ API fetch failed: ${e.message}`);
+// Test 2: Claude API provider
+console.log('\n─── Claude Usage Provider ───');
+const claude = new AnthropicApiProvider({
+  sessionKey: config.providers.sessionKey,
+  oauthToken: config.providers.oauthToken,
+  apiKey: config.providers.apiKey,
+  orgId: config.providers.orgId,
+  autoReadClaudeCredentials: config.providers.autoReadClaudeCredentials
+});
+console.log('Credentials:', claude.getCredentialStatus());
+const claudeRes = await claude.fetch();
+console.log(`Status: ${claudeRes.status} | Source: ${claudeRes.source} | Plan: ${claudeRes.plan}`);
+if (claudeRes.status === 'connected') {
+  console.log(`5h Session: ${claudeRes.session.percentUsed.toFixed(1)}% used (resets ${claudeRes.session.resetsAt})`);
+  console.log(`7d Weekly:  ${claudeRes.weekly.percentUsed.toFixed(1)}% used (resets ${claudeRes.weekly.resetsAt})`);
+  if (claudeRes.extraUsage?.enabled) {
+    console.log(`Extra:      ${claudeRes.extraUsage.used.toFixed(2)} / ${claudeRes.extraUsage.limit.toFixed(2)} ${claudeRes.extraUsage.currency} (${claudeRes.extraUsage.percentUsed.toFixed(1)}%)`);
   }
 } else {
-  console.log('No credentials configured ⚠️');
-  console.log(`Edit ${config.configPath || '~/.claude-deck/config.json'} to add:`);
-  console.log('  - providers.sessionKey  (from claude.ai cookie)');
-  console.log('  - providers.oauthToken  (from Claude CLI oauth)');
-  console.log('  - providers.apiKey      (from console.anthropic.com)');
+  console.log('Error:', claudeRes.error?.error || 'unknown');
+}
+
+// Test 3: Antigravity CLI provider
+console.log('\n─── Antigravity CLI Provider ───');
+const agy = new AntigravityProvider(config.providers.antigravity);
+console.log('Binary:', agy.getBinary());
+const agyRes = await agy.fetch();
+console.log(`Status: ${agyRes.status} | Source: ${agyRes.source} | Group: ${agyRes.plan}`);
+if (agyRes.status === 'connected') {
+  for (const l of agyRes.limits) {
+    console.log(`${l.label}: ${l.percent.toFixed(1)}% used / ${l.percentRemaining.toFixed(1)}% left (resets ${l.resetsAt})`);
+  }
+  console.log(`Conversations: ${agyRes.sessions.active} active / ${agyRes.sessions.total} total`);
+} else {
+  console.log('Error:', agyRes.error?.error || 'unknown');
 }
 
 console.log('\n✅ Test complete');

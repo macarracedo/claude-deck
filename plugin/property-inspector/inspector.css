@@ -1,0 +1,9 @@
+/* Additions on top of the SDK's uspi.css */
+body { background: var(--uspi-bodybg); }
+.uspi-item-value { min-width: 0; }
+.checks { justify-content: flex-start; flex-wrap: wrap; gap: 6px 16px; }
+.checks label { cursor: pointer; }
+[hidden] { display: none !important; }
+#bridgeStatus { color: var(--uspi-unitcolor); font-size: 12px; line-height: 18px; white-space: pre-line; }
+#bridgeStatus.ok { color: #4ade80; }
+#bridgeStatus.err { color: #f87171; }

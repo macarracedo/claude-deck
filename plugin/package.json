@@ -1,0 +1,9 @@
+{
+  "name": "claude-deck-ulanzi-plugin",
+  "version": "0.3.0",
+  "type": "module",
+  "main": "plugin/app.js",
+  "dependencies": {
+    "ws": "^8.16.0"
+  }
+}

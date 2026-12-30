@@ -1,262 +1,160 @@
-# Claude Deck 🎛️
+<div align="center">
 
-Monitor your Claude usage and sessions from your **Ulanzi D200X** deck.
+# Claude Deck
 
-![License](https://img.shields.io/badge/license-MIT-blue.svg)
-![Node](https://img.shields.io/badge/node-%3E%3D18-green.svg)
-![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS-lightgrey.svg)
+**See how much Claude you have left, right on your Ulanzi D200X.**
 
-## What it does
+Live usage limits for **Claude** and **Antigravity CLI** on physical keys, so you never hit a limit by surprise.
 
-Claude Deck turns your Ulanzi D200X into a real-time Claude dashboard:
+[![CI](https://github.com/macarracedo/claude-deck/actions/workflows/ci.yml/badge.svg)](https://github.com/macarracedo/claude-deck/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/macarracedo/claude-deck)](https://github.com/macarracedo/claude-deck/releases/latest)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-- **Token Counter** — See your quota usage percentage and remaining messages
-- **Agent Status** — Connection indicator and active session count
-- **Session Info** — Wide LCD dashboard with usage bar and session stats
-- **Quick Action** — Physical button to refresh data
+<img src="docs/images/deck.jpg" alt="Claude Deck running on an Ulanzi D200X" width="720">
 
-## Architecture
+</div>
+
+## Features
+
+- **Claude limits**: 5-hour window, 7-day window and extra usage, with time until reset
+- **Antigravity CLI limits**: weekly quota and active conversations
+- **Five looks**: bars, ring gauges, concentric rings, plain numbers, and a wide layout for the large key
+- **Cycling keys**: press to flip between Claude, Antigravity or both
+- **Nothing to set up** if you already use Claude Code: it uses your existing login
+- **Starts by itself** with Ulanzi Studio
+
+## Install
+
+You need [Ulanzi Studio](https://www.ulanzi.com/) and a login in [Claude Code](https://claude.com/claude-code). You don't need Node.js or Git.
+
+### Windows
+
+1. Open PowerShell and run:
+
+   ```powershell
+   irm https://raw.githubusercontent.com/macarracedo/claude-deck/main/install.ps1 | iex
+   ```
+
+2. Quit Ulanzi Studio from its tray icon and open it again.
+3. Find **Claude Deck** in the action list and drag a button onto a key.
+
+To update, run the same command again.
+
+<details>
+<summary><b>Manual install (Windows or macOS)</b></summary>
+
+1. Download `claude-deck.zip` from the [latest release](https://github.com/macarracedo/claude-deck/releases/latest).
+2. Extract the `com.claudedeck.ulanzistudio.claudedeck.ulanziPlugin` folder into:
+   - Windows: `%APPDATA%\Ulanzi\UlanziDeck\Plugins`
+   - macOS: `~/Library/Application Support/Ulanzi/UlanziDeck/Plugins`
+3. Restart Ulanzi Studio.
+
+macOS has not been tested yet. Reports are welcome.
+
+</details>
+
+## Set up your keys
+
+Drag buttons onto the keys you want in Ulanzi Studio:
+
+<img src="docs/images/studio-layout.png" alt="A page of Claude Deck buttons in Ulanzi Studio" width="480">
+
+Then click a key to choose what it shows. Changes apply immediately.
+
+<img src="docs/images/button-settings.png" alt="Settings of a quota button in Ulanzi Studio" width="520">
+
+| Button | What it does |
+|---|---|
+| **Token Counter**, **Provider Quota**, **Session Info** | Usage limits. All three have the same options; Session Info starts with both providers, the others start cycling |
+| **Agent Status** | Connection state and number of active sessions |
+| **Quick Action** | Refresh now, open the dashboard, or flip every cycling key at once |
+
+### Quota button options
+
+| Option | Values |
+|---|---|
+| Show | Cycle through pages, both providers, Claude, Antigravity CLI, or whichever is closest to its limit |
+| Pages | Which views a cycling button includes |
+| Style | Bars, ring gauge, concentric rings, numbers only, wide key |
+| Window | Automatic, 5 hours or 7 days (Claude only) |
+| Metric | % used or % left. Colors always follow % used: amber from 75%, red from 90% |
+| On press | Automatic, next page, refresh or open dashboard |
+
+## Dashboard
+
+Open <http://127.0.0.1:17824/settings>, or press a Quick Action key set to **Open dashboard**.
+
+<img src="docs/images/dashboard.png" alt="Claude Deck web dashboard" width="720">
+
+If you don't use Claude Code, you can enter a claude.ai session key here instead:
+
+<img src="docs/images/credentials.png" alt="Credential settings in the dashboard" width="640">
+
+## Privacy
+
+- Everything runs on your computer. There is no Claude Deck server and no telemetry.
+- Your Claude credentials are only sent to Anthropic, to read your usage.
+- The local bridge listens on `127.0.0.1` and refuses requests from other websites.
+- A session key entered in the dashboard is stored unencrypted in `~/.claude-deck/config.json`.
+
+## Troubleshooting
+
+| Problem | Try |
+|---|---|
+| Claude Deck is not in the action list | Quit Ulanzi Studio from the tray icon, not just its window, and open it again |
+| Keys show **OFFLINE** | Wait a few seconds after startup, then check `~/.claude-deck/bridge.log` |
+| Claude shows `—` | Run `claude` once to renew your login, then press Refresh |
+| Antigravity shows `—` | Check that `agy usage --json` works in a terminal, or set its path in the dashboard |
+
+Still stuck? [Open an issue](https://github.com/macarracedo/claude-deck/issues).
+
+## How it works
 
 ```
-[Ulanzi D200X]  ←USB→  [Ulanzi Studio]  ←WebSocket→  [Plugin]
-                                                        ↕ HTTP
-                                                 [Bridge Server]
-                                                    ↕         ↕
-                                            [Anthropic API]  [Local Files]
+Ulanzi D200X ─ Ulanzi Studio ─ plugin ─ local bridge (127.0.0.1:17824)
+                                          ├─ Claude usage API
+                                          ├─ agy usage --json
+                                          └─ local Claude Code session logs
 ```
 
-The bridge server (`src/bridge-server.js`) runs on `localhost:17824` and aggregates data from:
+The plugin starts the bridge and stops it when Ulanzi Studio closes. If a bridge is already running, the plugin uses that one.
 
-1. **Anthropic API** — Real quota usage via `claude.ai/api/organizations/{orgId}/usage` (session key or OAuth)
-2. **Local session scanning** — Detects Claude Code JSONL logs and Desktop sandbox sessions
-
-The Ulanzi Studio plugin polls the bridge server and renders SVG icons on the D200X keys.
-
-## Requirements
-
-- **Node.js** ≥ 18 (LTS recommended) — install with `winget install OpenJS.NodeJS.LTS` on Windows
-- **Ulanzi Studio** installed with a D200X connected
-- A Claude subscription (Pro, Team, or Enterprise)
-
-## Quick Start
-
-### 1. Install dependencies
-
-```bash
-cd claude-deck
-npm install
-```
-
-### 2. Configure credentials
-
-The easiest way: start the bridge server first, then open the **settings page** in your browser:
-
-```bash
-npm start
-# Open http://localhost:17824/settings in your browser
-```
-
-The settings page lets you paste your credentials, test the connection, and see your usage — all without editing JSON files.
-
-Alternatively, create `~/.claude-deck/config.json` manually (see [Credential Setup](#credential-setup) below).
-
-### 3. Install the Ulanzi Studio plugin
-
-```bash
-npm run install-plugin
-```
-
-Then restart Ulanzi Studio. You'll find "Claude Deck" in the plugin list.
-
----
-
-## Credential Setup
-
-You need **only one** of the three credential types below. The session key is the easiest to get and tracks your claude.ai usage.
-
-### Option A: Session Key (recommended)
-
-**What it is:** A cookie that claude.ai stores in your browser when you log in.
-
-**What it tracks:** Your claude.ai quota — messages used, messages remaining, plan type, and reset time.
-
-**How long it lasts:** Several weeks. When it expires, you'll see zeros on your deck — just grab a new one from your browser.
-
-**How to get it:**
-
-1. Open [claude.ai](https://claude.ai) in Chrome and make sure you're logged in
-2. Press `F12` to open Developer Tools
-3. Click the **Application** tab at the top of DevTools
-4. In the left sidebar, expand **Cookies** → click `https://claude.ai`
-5. Find the row named `sessionKey` in the cookie table
-6. Double-click its **Value** column to select the full value
-7. Copy it (`Ctrl+C`)
-8. Paste it into the settings page at `http://localhost:17824/settings`, or into your config file
-
-**Example config.json:**
-```json
-{
-  "providers": {
-    "sessionKey": "sk-ant-sid01-XXXXXXXX..."
-  }
-}
-```
-
-### Option B: OAuth Token
-
-**What it is:** An authentication token generated by the Claude Code CLI.
-
-**What it tracks:** Same as session key — your claude.ai usage.
-
-**How long it lasts:** Hours to days. Shorter-lived than the session key.
-
-**How to get it:**
-
-1. Install Claude Code CLI: `npm install -g @anthropic-ai/claude-code`
-2. Run `claude auth login` and complete the browser flow
-3. Run `claude auth status` to verify the token is active
-4. The bridge can read it automatically from `~/.claude/` if Claude Code CLI is installed
-
-**Example config.json:**
-```json
-{
-  "providers": {
-    "oauthToken": "your-oauth-token-here"
-  }
-}
-```
-
-### Option C: API Key
-
-**What it is:** A permanent developer key from Anthropic's console.
-
-**What it tracks:** Only API usage (programmatic calls). Does **not** track claude.ai web/desktop usage.
-
-**How long it lasts:** Never expires (until you revoke it).
-
-**How to get it:**
-
-1. Go to [console.anthropic.com/settings/keys](https://console.anthropic.com/settings/keys)
-2. Click **Create Key**
-3. Copy the key (starts with `sk-ant-api03-...`)
-
-**Example config.json:**
-```json
-{
-  "providers": {
-    "apiKey": "sk-ant-api03-XXXXXXXX..."
-  }
-}
-```
-
-> **Note:** This only tracks API usage, not your claude.ai subscription quota. Use the session key if you want to monitor your claude.ai plan limits.
-
----
-
-## Updating Credentials When They Expire
-
-When your session key or OAuth token expires, the deck will show zeros. To update:
-
-**Easy way (browser):**
-1. Open `http://localhost:17824/settings` in your browser
-2. Paste the new credential
-3. Click **Save & Test**
-
-**Manual way (config file):**
-1. Open `~/.claude-deck/config.json` in any text editor
-2. Replace the expired value
-3. The bridge server detects the change on next poll
-
-**Via API (programmatic):**
-```bash
-curl -X PUT http://localhost:17824/api/config \
-  -H "Content-Type: application/json" \
-  -d '{"providers": {"sessionKey": "sk-ant-sid01-NEW-KEY..."}}'
-```
-
-The bridge server hot-reloads credentials — no restart needed.
-
----
-
-## Example config.json
-
-Copy `config.example.json` to `~/.claude-deck/config.json` and fill in your credentials:
-
-```json
-{
-  "bridge": {
-    "port": 17824,
-    "host": "127.0.0.1"
-  },
-  "providers": {
-    "sessionKey": "sk-ant-sid01-YOUR-SESSION-KEY-HERE",
-    "oauthToken": "",
-    "apiKey": "",
-    "orgId": "",
-    "pollInterval": 60000
-  },
-  "localSessions": {
-    "enabled": true,
-    "pollInterval": 5000,
-    "customPaths": []
-  },
-  "display": {
-    "theme": "dark",
-    "refreshRate": 2000
-  }
-}
-```
-
-On Windows, the config file location is: `C:\Users\<your-username>\.claude-deck\config.json`
-
-## Configuration Reference
-
-| Key | Default | Description |
-|-----|---------|-------------|
-| `bridge.port` | `17824` | Bridge server port |
-| `bridge.host` | `127.0.0.1` | Bridge server host |
-| `providers.sessionKey` | `""` | claude.ai session cookie (from browser) |
-| `providers.oauthToken` | `""` | OAuth token (from Claude Code CLI) |
-| `providers.apiKey` | `""` | Anthropic API key (from console.anthropic.com) |
-| `providers.orgId` | `""` | Organization ID (optional, for Team/Enterprise) |
-| `providers.pollInterval` | `60000` | How often to check the API (ms) |
-| `localSessions.enabled` | `true` | Scan local Claude session files |
-| `localSessions.pollInterval` | `5000` | Local scan interval (ms) |
-
-Environment variables also work: `CLAUDE_SESSION_KEY`, `CLAUDE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY`, `CLAUDE_DECK_PORT`.
-
-## API Endpoints
+<details>
+<summary><b>HTTP API</b></summary>
 
 | Endpoint | Description |
-|----------|-------------|
-| `GET /` | Redirects to settings page |
-| `GET /settings` | Web UI for managing credentials |
-| `GET /api/health` | Server status and provider info |
-| `GET /api/usage` | Combined usage data |
-| `GET /api/tokens` | Quota usage (messages used/limit) |
-| `GET /api/sessions` | Local session scan results |
-| `GET /api/config` | Current config (no secrets) |
-| `PUT /api/config` | Update configuration at runtime |
-| `POST /api/action` | Trigger quick actions (e.g., refresh) |
+|---|---|
+| `GET /api/providers` | Usage for all providers |
+| `GET /api/providers/claude`, `/antigravity` | Usage for one provider |
+| `GET /api/tokens?provider=claude` | Compact usage response |
+| `GET /api/sessions` | Claude and Antigravity sessions |
+| `GET /api/health` | Bridge and provider status |
+| `GET /api/config`, `PUT /api/config` | Read (without secrets) or change settings |
+| `POST /api/action` | `{ "action": "refresh" }` |
+
+</details>
+
+<details>
+<summary><b>Configuration</b></summary>
+
+Settings live in `~/.claude-deck/config.json`. These environment variables override them: `CLAUDE_SESSION_KEY`, `CLAUDE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY`, `AGY_BIN`, `CLAUDE_DECK_PORT`.
+
+</details>
 
 ## Development
 
 ```bash
-# Run with auto-reload
-npm run dev
-
-# Test providers without the server
-npm test
+git clone https://github.com/macarracedo/claude-deck.git
+cd claude-deck
+npm install
+npm run test:plugin      # offline tests
+npm run test:providers   # checks your real Claude and Antigravity accounts
+npm run install-plugin   # build and install into Ulanzi Studio
+npm start                # run the bridge on its own
 ```
 
-## Contributing
-
-Contributions are welcome! This is an open-source project.
-
-1. Fork the repository
-2. Create your feature branch
-3. Submit a pull request
+Pushing a `v*` tag builds the plugin and publishes a release. Issues and pull requests are welcome.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+[MIT](LICENSE). Claude Deck is an unofficial community project, not affiliated with Anthropic, Google or Ulanzi.

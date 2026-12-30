@@ -1,169 +1,115 @@
 /**
- * Claude Deck v0.2.0 — Ulanzi Studio Plugin
+ * Claude Deck — Ulanzi Studio Node.js plugin (manifest CodePath: plugin/app.js).
  *
- * Monitors Claude usage quota and local sessions via the bridge server.
- * Renders live status icons on Ulanzi D200X buttons.
- *
- * Architecture:
- *   [This plugin] ↔ WebSocket ↔ [UlanziStudio] ↔ USB ↔ [D200X]
- *       ↕ (HTTP polling)
- *   [Bridge Server (localhost:17824)]
- *       ↕
- *   [Anthropic API / Local session files]
+ * Polls the local bridge for Claude / Antigravity CLI quotas and draws the buttons.
+ * Starts the bundled bridge when none is running.
+ * Settings schema lives in settings.js, drawing in render.js.
  */
 
+import { fork } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import UlanziApi from '../libs/plugin-common-node/index.js';
+import './settings.js';
+import { renderOffline, renderQuick, renderQuota, renderStatus } from './render.js';
+
+const { APP_ID, DEFAULT_BRIDGE_URL, kindOf, normalize, pressAction } = globalThis.ClaudeDeckSettings;
+const POLL_INTERVAL = 5000;
+const POLL_TIMEOUT = 4000;
+const REFRESH_TIMEOUT = 30000; // `agy usage` alone may take up to 20s
+const FEEDBACK_MS = 1500;
+const BRIDGE_RETRY_MS = 30000;
 
 const $UD = new UlanziApi();
 
 // ─── State ───────────────────────────────────────────────────────
-const buttons = new Map();   // context → { action, settings, active }
-let usageData = null;        // from /api/usage
-let tokensData = null;       // from /api/tokens
-let sessionsData = null;     // from /api/sessions
-
-const DEFAULT_BRIDGE_URL = 'http://127.0.0.1:17824';
-const POLL_INTERVAL = 3000;
-
-// Get the bridge URL from any button's settings, or fall back to default
-function getBridgeUrl() {
-  for (const btn of buttons.values()) {
-    if (btn.settings?.bridgeUrl) return btn.settings.bridgeUrl.replace(/\/+$/, '');
-  }
-  return DEFAULT_BRIDGE_URL;
-}
-
-// ─── Colors ─────────────────────────────────────────────────────
-const C = {
-  bg:       '#1a1a2e',
-  bgLight:  '#16213e',
-  primary:  '#e94560',
-  secondary:'#0f3460',
-  accent:   '#533483',
-  text:     '#ffffff',
-  dim:      '#a0a0b0',
-  success:  '#00d26a',
-  warning:  '#ffc107',
-  error:    '#ff4444',
-  info:     '#4fc3f7',
-  offline:  '#636e72',
-};
-
-// ─── SVG Icon Rendering ────────────────────────────────────────
-function escapeXml(str) {
-  return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
-}
-
-function svgToBase64(svg) {
-  return Buffer.from(svg).toString('base64');
-}
-
-function renderStatusIcon(connected, activeSessions) {
-  const color = !connected ? C.offline : activeSessions > 0 ? C.success : C.dim;
-  const label = !connected ? 'OFFLINE' : activeSessions > 0 ? 'ACTIVE' : 'IDLE';
-  const w = 144, h = 144;
-
-  return svgToBase64(`<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">
-  <rect width="${w}" height="${h}" rx="12" fill="${C.bg}"/>
-  <circle cx="${w/2}" cy="44" r="16" fill="${color}" opacity="0.9"/>
-  <circle cx="${w/2}" cy="44" r="8" fill="${color}"/>
-  <text x="${w/2}" y="88" text-anchor="middle" font-family="Arial,sans-serif" font-size="18" font-weight="bold" fill="${C.text}">${label}</text>
-  <text x="${w/2}" y="116" text-anchor="middle" font-family="Arial,sans-serif" font-size="14" fill="${C.dim}">Claude</text>
-</svg>`);
-}
-
-function renderTokensIcon(used, limit, pct, plan) {
-  const w = 144, h = 144;
-  const p = Math.min(pct || 0, 100);
-  const barW = 100;
-  const filled = (barW * p) / 100;
-  const color = p > 90 ? C.error : p > 70 ? C.warning : C.success;
-  const dispUsed = used > 999 ? `${(used/1000).toFixed(1)}k` : String(used || 0);
-  const dispLimit = limit > 999 ? `${(limit/1000).toFixed(1)}k` : String(limit || '?');
-
-  return svgToBase64(`<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">
-  <rect width="${w}" height="${h}" rx="12" fill="${C.bg}"/>
-  <text x="${w/2}" y="40" text-anchor="middle" font-family="Arial,sans-serif" font-size="28" font-weight="bold" fill="${color}">${Math.round(p)}%</text>
-  <rect x="22" y="56" width="${barW}" height="14" rx="7" fill="${C.secondary}"/>
-  <rect x="22" y="56" width="${Math.max(filled, 2)}" height="14" rx="7" fill="${color}"/>
-  <text x="${w/2}" y="96" text-anchor="middle" font-family="Arial,sans-serif" font-size="14" fill="${C.text}">${dispUsed}/${dispLimit}</text>
-  <text x="${w/2}" y="122" text-anchor="middle" font-family="Arial,sans-serif" font-size="12" fill="${C.dim}">${escapeXml((plan || 'messages').substring(0, 14))}</text>
-</svg>`);
-}
-
-function renderSessionsIcon(total, active) {
-  const w = 144, h = 144;
-  return svgToBase64(`<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">
-  <rect width="${w}" height="${h}" rx="12" fill="${C.bg}"/>
-  <text x="${w/2}" y="52" text-anchor="middle" font-family="Arial,sans-serif" font-size="40" font-weight="bold" fill="${active > 0 ? C.success : C.dim}">${active}</text>
-  <text x="${w/2}" y="80" text-anchor="middle" font-family="Arial,sans-serif" font-size="14" fill="${C.text}">ACTIVE</text>
-  <text x="${w/2}" y="108" text-anchor="middle" font-family="Arial,sans-serif" font-size="14" fill="${C.dim}">${total} total</text>
-</svg>`);
-}
-
-function renderQuickIcon(actionType) {
-  const w = 144, h = 144;
-  const labels = { refresh: '↻', settings: '⚙' };
-  const names = { refresh: 'REFRESH', settings: 'SETTINGS' };
-  const colors = { refresh: C.primary, settings: C.dim };
-
-  return svgToBase64(`<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">
-  <rect width="${w}" height="${h}" rx="12" fill="${C.bg}"/>
-  <text x="${w/2}" y="70" text-anchor="middle" font-family="Arial,sans-serif" font-size="48" fill="${colors[actionType] || C.primary}">${labels[actionType] || '↻'}</text>
-  <text x="${w/2}" y="110" text-anchor="middle" font-family="Arial,sans-serif" font-size="14" fill="${C.dim}">${names[actionType] || 'ACTION'}</text>
-</svg>`);
-}
-
-function renderWideDashboard(tokens, sessions, connected) {
-  const w = 458, h = 196;
-  const pct = tokens?.percentUsed || 0;
-  const barW = 300;
-  const filled = (barW * Math.min(pct, 100)) / 100;
-  const barColor = pct > 90 ? C.error : pct > 70 ? C.warning : C.success;
-  const statusColor = !connected ? C.offline : C.success;
-
-  return svgToBase64(`<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">
-  <rect width="${w}" height="${h}" rx="12" fill="${C.bg}"/>
-  <text x="24" y="36" font-family="Arial,sans-serif" font-size="18" font-weight="bold" fill="${C.primary}">Claude Deck</text>
-  <circle cx="430" cy="28" r="6" fill="${statusColor}"/>
-  <text x="24" y="68" font-family="Arial,sans-serif" font-size="12" fill="${C.dim}">Usage</text>
-  <text x="434" y="68" text-anchor="end" font-family="Arial,sans-serif" font-size="14" font-weight="bold" fill="${barColor}">${Math.round(pct)}%</text>
-  <rect x="24" y="78" width="${barW}" height="12" rx="6" fill="${C.secondary}"/>
-  <rect x="24" y="78" width="${Math.max(filled, 2)}" height="12" rx="6" fill="${barColor}"/>
-  <text x="334" y="88" font-family="Arial,sans-serif" font-size="10" fill="${C.dim}">${tokens?.used || 0}/${tokens?.limit || '?'}</text>
-  <text x="24" y="124" font-family="Arial,sans-serif" font-size="11" fill="${C.dim}">Plan: <tspan fill="${C.text}">${escapeXml(tokens?.plan || '—')}</tspan></text>
-  <text x="24" y="146" font-family="Arial,sans-serif" font-size="11" fill="${C.dim}">Sessions: <tspan fill="${C.text}">${sessions?.activeSessions || 0}</tspan></text>
-  <text x="24" y="180" font-family="Arial,sans-serif" font-size="9" fill="${C.accent}">github.com/manucouto1/claude-deck</text>
-</svg>`);
-}
-
-// ─── Bridge Communication ───────────────────────────────────────
-let pollTimer = null;
+const buttons = new Map();   // context -> { kind, raw, settings, active, cycleIndex, feedback }
+let globalSettings = {};
+let providersData = null;    // last GET /api/providers response
 let bridgeConnected = false;
+let pollTimer = null;
+
+function getBridgeUrl() {
+  // Per-button URLs are a leftover from older inspectors; the global one wins.
+  const legacy = [...buttons.values()].map((b) => b.raw.bridgeUrl).find((u) => u && u !== DEFAULT_BRIDGE_URL);
+  return (globalSettings.bridgeUrl || legacy || DEFAULT_BRIDGE_URL).replace(/\/+$/, '');
+}
+
+// ─── Rendering ───────────────────────────────────────────────────
+function drawButton(btn) {
+  const s = btn.settings;
+  if (btn.kind === 'quickaction') return renderQuick(s.actionType, s.label, btn.feedback);
+  if (!bridgeConnected) return renderOffline(btn.kind === 'agentstatus' ? 'STATUS' : 'QUOTA', s.viz === 'wide');
+  if (btn.kind === 'agentstatus') return renderStatus(providersData, s.provider);
+
+  const cycling = s.provider === 'cycle';
+  const index = btn.cycleIndex % s.cycleItems.length;
+  return renderQuota(providersData, cycling ? s.cycleItems[index] : s.provider, {
+    viz: s.viz,
+    window: s.window,
+    metric: s.metric,
+    dots: cycling ? { index, count: s.cycleItems.length } : null
+  });
+}
+
+function renderButton(context) {
+  const btn = buttons.get(context);
+  if (!btn || !btn.active) return;
+  const icon = Buffer.from(drawButton(btn), 'utf-8').toString('base64');
+  $UD.setBaseDataIcon(context, `data:image/svg+xml;base64,${icon}`);
+}
+
+function renderAll() {
+  for (const context of buttons.keys()) renderButton(context);
+}
+
+// ─── Bridge ──────────────────────────────────────────────────────
+let bridgeProcess = null;
+let lastBridgeStart = 0;
+
+/** Start our own bridge, unless the user points to one on another machine. */
+function ensureBridge() {
+  if (bridgeProcess || Date.now() - lastBridgeStart < BRIDGE_RETRY_MS) return;
+  const url = URL.canParse(getBridgeUrl()) ? new URL(getBridgeUrl()) : null;
+  if (!url || !['127.0.0.1', 'localhost'].includes(url.hostname)) return;
+
+  // Bundled as bridge/ when installed, src/ when running from the repo.
+  const script = ['../bridge/bridge-server.js', '../../src/bridge-server.js']
+    .map((p) => fileURLToPath(new URL(p, import.meta.url)))
+    .find((p) => fs.existsSync(p));
+  if (!script) return;
+
+  lastBridgeStart = Date.now();
+  let log = 'ignore';
+  try {
+    const dir = path.join(os.homedir(), '.claude-deck');
+    fs.mkdirSync(dir, { recursive: true });
+    log = fs.openSync(path.join(dir, 'bridge.log'), 'w');
+  } catch { /* run without a log */ }
+
+  bridgeProcess = fork(script, [`--port=${url.port || 80}`], {
+    stdio: ['ignore', log, log, 'ipc'],
+    windowsHide: true
+  });
+  if (typeof log === 'number') fs.closeSync(log);
+  bridgeProcess.on('error', (e) => console.warn(`[claude-deck] Could not start bridge: ${e.message}`));
+  bridgeProcess.on('exit', () => { bridgeProcess = null; });
+  setTimeout(pollBridge, 1500);
+}
 
 async function pollBridge() {
   try {
-    const ctrl = new AbortController();
-    const to = setTimeout(() => ctrl.abort(), 3000);
-
-    // Fetch tokens and sessions in parallel
-    const bridgeUrl = getBridgeUrl();
-    const [tokensRes, sessionsRes] = await Promise.all([
-      fetch(`${bridgeUrl}/api/tokens`, { signal: ctrl.signal }).catch(() => null),
-      fetch(`${bridgeUrl}/api/sessions`, { signal: ctrl.signal }).catch(() => null),
-    ]);
-    clearTimeout(to);
-
-    if (tokensRes?.ok) tokensData = await tokensRes.json();
-    if (sessionsRes?.ok) sessionsData = await sessionsRes.json();
-
+    const res = await fetch(`${getBridgeUrl()}/api/providers`, { signal: AbortSignal.timeout(POLL_TIMEOUT) });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    providersData = await res.json();
     bridgeConnected = true;
-    updateAllButtons();
-
   } catch {
     bridgeConnected = false;
-    updateAllButtons();
+    ensureBridge();
   }
+  renderAll();
 }
 
 function startPolling() {
@@ -173,105 +119,139 @@ function startPolling() {
 }
 
 function stopPolling() {
-  if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+  clearInterval(pollTimer);
+  pollTimer = null;
 }
 
-// ─── Button Rendering ───────────────────────────────────────────
-function updateAllButtons() {
-  for (const [context, btn] of buttons) {
-    if (!btn.active) continue;
-    renderButton(context, btn);
-  }
-}
-
-function renderButton(context, btn) {
-  const { action, settings } = btn;
-  let icon;
-
-  switch (action) {
-    case 'com.claudedeck.ulanzistudio.claudedeck.agentstatus':
-      icon = renderStatusIcon(bridgeConnected, sessionsData?.activeSessions || 0);
-      break;
-
-    case 'com.claudedeck.ulanzistudio.claudedeck.tokencounter':
-      icon = renderTokensIcon(
-        tokensData?.used, tokensData?.limit,
-        tokensData?.percentUsed, tokensData?.plan
-      );
-      break;
-
-    case 'com.claudedeck.ulanzistudio.claudedeck.sessioninfo':
-      icon = renderWideDashboard(tokensData, sessionsData, bridgeConnected);
-      break;
-
-    case 'com.claudedeck.ulanzistudio.claudedeck.quickaction':
-      icon = renderQuickIcon(settings?.actionType || 'refresh');
-      break;
-
-    default:
-      return;
-  }
-
-  $UD.setImage(context, `data:image/svg+xml;base64,${icon}`);
-}
-
-// ─── Quick Actions ──────────────────────────────────────────────
-async function executeQuickAction(actionType) {
-  if (!bridgeConnected) return;
+/** True only when every enabled provider really returned fresh data. */
+async function refreshProviders() {
   try {
-    await fetch(`${getBridgeUrl()}/api/action`, {
+    const res = await fetch(`${getBridgeUrl()}/api/action`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: actionType }),
+      body: JSON.stringify({ action: 'refresh' }),
+      signal: AbortSignal.timeout(REFRESH_TIMEOUT)
     });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
   } catch (e) {
-    $UD.logMessage(`Action failed: ${e.message}`, 'error');
+    console.warn(`[claude-deck] Refresh failed: ${e.message}`);
+    await pollBridge();
+    return false;
+  }
+  await pollBridge();
+  const enabled = (providersData?.providers || []).filter((p) => p.status !== 'disabled');
+  return bridgeConnected && enabled.every((p) => p.status === 'connected' && !p.stale);
+}
+
+// ─── Press actions ───────────────────────────────────────────────
+async function refreshFrom(context) {
+  const btn = buttons.get(context);
+  if (!btn || btn.feedback === 'busy') return;
+  btn.feedback = 'busy';
+  renderButton(context);
+  const ok = await refreshProviders();
+  btn.feedback = ok ? 'ok' : 'error';
+  // Only Quick Action draws the feedback itself; elsewhere let Studio flag the failure.
+  if (!ok && btn.kind !== 'quickaction') $UD.showAlert(context);
+  renderButton(context);
+  setTimeout(() => {
+    btn.feedback = undefined;
+    renderButton(context);
+  }, FEEDBACK_MS);
+}
+
+function cycle(context) {
+  const btn = buttons.get(context);
+  btn.cycleIndex = (btn.cycleIndex + 1) % btn.settings.cycleItems.length;
+  btn.raw = { ...btn.raw, cycleIndex: btn.cycleIndex };
+  $UD.sendParamFromPlugin(btn.raw, context); // persists the page across restarts
+  renderButton(context);
+}
+
+function cycleAll() {
+  for (const [context, btn] of buttons) {
+    if (btn.settings.provider === 'cycle') cycle(context);
   }
 }
 
-// ─── SDK Events ─────────────────────────────────────────────────
-$UD.connect('com.claudedeck.ulanzistudio.claudedeck');
+const openDashboard = () => $UD.openUrl(`${getBridgeUrl()}/settings`, false);
 
-$UD.onAdd((data) => {
-  const { context, action, param } = data;
-  buttons.set(context, { action, settings: param || {}, active: true });
-  if (buttons.size === 1) startPolling();
-  renderButton(context, buttons.get(context));
-});
-
-$UD.onRun((data) => {
-  const btn = buttons.get(data.context);
+function onPress(context) {
+  const btn = buttons.get(context);
   if (!btn) return;
-  if (btn.action === 'com.claudedeck.ulanzistudio.claudedeck.quickaction') {
-    executeQuickAction(btn.settings?.actionType || 'refresh');
-  }
+  const action = btn.kind === 'quickaction' ? btn.settings.actionType
+    : btn.kind === 'agentstatus' ? btn.settings.press
+    : pressAction(btn.settings);
+
+  if (action === 'settings' || action === 'dashboard') openDashboard();
+  else if (action === 'cycle') btn.kind === 'quickaction' ? cycleAll() : cycle(context);
+  else refreshFrom(context);
+}
+
+// ─── Ulanzi events ───────────────────────────────────────────────
+function updateSettings(context, incoming) {
+  const btn = buttons.get(context);
+  if (!btn || !incoming) return;
+  // The runtime owns the current page: an inspector may echo back an older one.
+  btn.raw = { ...btn.raw, ...incoming, cycleIndex: btn.cycleIndex };
+  btn.settings = normalize(btn.kind, btn.raw);
+  renderButton(context);
+}
+
+console.log(`[claude-deck] Starting plugin (node ${process.version})`);
+$UD.connect(APP_ID);
+
+$UD.onConnected(() => {
+  console.log('[claude-deck] Connected to Ulanzi Studio');
+  $UD.getGlobalSettings();
+  startPolling();
 });
 
-$UD.onKeyDown(() => {});
-$UD.onKeyUp(() => {});
+$UD.onAdd(({ context, uuid, param }) => {
+  const existing = buttons.get(context);
+  const raw = param && Object.keys(param).length ? param : existing?.raw || {};
+  const kind = kindOf(uuid);
+  buttons.set(context, {
+    kind,
+    raw,
+    settings: normalize(kind, raw),
+    active: true,
+    cycleIndex: existing?.cycleIndex ?? (Number.isInteger(raw.cycleIndex) && raw.cycleIndex >= 0 ? raw.cycleIndex : 0)
+  });
+  startPolling();
+  renderButton(context);
+});
 
-$UD.onSetActive((data) => {
-  const btn = buttons.get(data.context);
+$UD.onRun(({ context }) => onPress(context));
+
+$UD.onSetActive(({ context, active }) => {
+  const btn = buttons.get(context);
   if (btn) {
-    btn.active = data.active;
-    if (data.active) renderButton(data.context, btn);
+    btn.active = active !== false;
+    renderButton(context);
   }
-  const anyActive = [...buttons.values()].some(b => b.active);
-  if (anyActive) startPolling(); else stopPolling();
+  if ([...buttons.values()].some((b) => b.active)) startPolling();
+  else stopPolling();
 });
 
-$UD.onClear((data) => {
-  const contexts = Array.isArray(data) ? data : [data];
-  for (const ctx of contexts) buttons.delete(typeof ctx === 'string' ? ctx : ctx.context);
+$UD.onClear(({ param }) => {
+  for (const item of param || []) buttons.delete(item.context);
   if (buttons.size === 0) stopPolling();
 });
 
-$UD.onParamFromApp((data) => {
-  const btn = buttons.get(data.context);
-  if (btn) { btn.settings = { ...btn.settings, ...data.param }; renderButton(data.context, btn); }
+$UD.onParamFromApp(({ context, param }) => updateSettings(context, param));
+$UD.onParamFromPlugin(({ context, param }) => updateSettings(context, param));
+$UD.onDidReceiveSettings(({ context, settings }) => updateSettings(context, settings));
+
+$UD.onDidReceiveGlobalSettings(({ settings }) => {
+  const before = getBridgeUrl();
+  globalSettings = settings || {};
+  if (getBridgeUrl() !== before) pollBridge();
 });
 
-$UD.onDialRotate(() => {});
+$UD.onError((err) => console.warn('[claude-deck] WebSocket error:', err));
 
-$UD.toast('Claude Deck v0.2.0 loaded!');
-$UD.logMessage('Claude Deck plugin v0.2.0 started', 'info');
+$UD.onClose(() => {
+  console.log('[claude-deck] WebSocket closed');
+  stopPolling();
+});

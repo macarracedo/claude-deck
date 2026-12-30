@@ -20,15 +20,21 @@ const DEFAULTS = {
     host: '127.0.0.1'
   },
   providers: {
-    sessionKey: null,       // claude.ai sessionKey cookie
-    oauthToken: null,       // OAuth token from Claude CLI
-    apiKey: null,           // Anthropic API key
-    orgId: null,            // Anthropic org ID
-    pollInterval: 60000     // 1 minute for API polling
+    sessionKey: null,         // claude.ai sessionKey cookie (fallback)
+    oauthToken: null,         // explicit OAuth token override
+    apiKey: null,             // Anthropic API key
+    orgId: null,              // Anthropic org ID
+    pollInterval: 60000,      // 1 minute for API polling
+    autoReadClaudeCredentials: true, // auto-read ~/.claude/.credentials.json
+    antigravity: {
+      enabled: true,
+      binaryPath: null,       // auto-detect agy on PATH or %LOCALAPPDATA%\agy\bin\agy.exe
+      pollInterval: 60000     // 1 minute
+    }
   },
   localSessions: {
     enabled: true,
-    pollInterval: 5000,     // 5 seconds for local scan
+    pollInterval: 10000,      // 10 seconds for local scan
     customPaths: []
   },
   display: {
@@ -40,14 +46,12 @@ const DEFAULTS = {
 export function loadConfig() {
   let fileConfig = {};
 
-  // Ensure config directory exists
   try {
     if (!fs.existsSync(CONFIG_DIR)) {
       fs.mkdirSync(CONFIG_DIR, { recursive: true });
     }
   } catch { /* non-fatal */ }
 
-  // Read config file
   try {
     if (fs.existsSync(CONFIG_FILE)) {
       const raw = fs.readFileSync(CONFIG_FILE, 'utf-8');
@@ -57,13 +61,13 @@ export function loadConfig() {
     console.warn('[config] Could not read config file:', e.message);
   }
 
-  // Merge with defaults
   const config = deepMerge(DEFAULTS, fileConfig);
 
   // Override from environment variables
   if (process.env.CLAUDE_SESSION_KEY) config.providers.sessionKey = process.env.CLAUDE_SESSION_KEY;
   if (process.env.CLAUDE_OAUTH_TOKEN) config.providers.oauthToken = process.env.CLAUDE_OAUTH_TOKEN;
   if (process.env.ANTHROPIC_API_KEY) config.providers.apiKey = process.env.ANTHROPIC_API_KEY;
+  if (process.env.AGY_BIN) config.providers.antigravity.binaryPath = process.env.AGY_BIN;
   if (process.env.CLAUDE_DECK_PORT) config.bridge.port = parseInt(process.env.CLAUDE_DECK_PORT, 10);
 
   // Parse CLI arguments

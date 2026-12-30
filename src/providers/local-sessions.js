@@ -1,11 +1,9 @@
 /**
  * Local Sessions Provider
  *
- * Reads Claude Desktop session data from local files.
- * Works with both Claude Code CLI (~/.claude/projects/) and
- * Claude Desktop MS Store (AppData/Local/Temp/claude/).
- *
- * Inspired by CodexBar's local log reading approach.
+ * Reads Claude Code CLI JSONL logs (~/.claude/projects/) and
+ * Claude Desktop MS Store sandbox sessions (AppData/Local/Temp/claude/).
+ * Properly extracts `record.message.usage` (with cache tokens) and deduplicates streaming chunks.
  */
 
 import fs from 'node:fs';
@@ -18,24 +16,15 @@ export class LocalSessionsProvider {
     this._sessions = new Map();
     this._listeners = [];
     this._timer = null;
-    this.pollInterval = config.pollInterval || 5000;
+    this.pollInterval = config.pollInterval || 10000;
   }
 
-  /**
-   * Get all known session data paths
-   */
   getSearchPaths() {
     const home = os.homedir();
     const paths = [
-      // Claude Code CLI logs (JSONL with token usage)
       path.join(home, '.claude', 'projects'),
-      // Claude Desktop MS Store sandbox sessions
       path.join(home, 'AppData', 'Local', 'Temp', 'claude'),
-      // Claude Desktop Electron (non-MS Store)
       path.join(home, 'AppData', 'Roaming', 'Claude'),
-      // macOS paths (for cross-platform support)
-      path.join(home, '.claude'),
-      // Custom paths
       ...this.customPaths
     ];
     return paths.filter(p => {
@@ -43,80 +32,88 @@ export class LocalSessionsProvider {
     });
   }
 
-  /**
-   * Read Claude Code JSONL log files for token usage
-   */
   readClaudeCodeLogs(projectsDir) {
     const sessions = [];
-    try {
-      // Walk projects/**/*.jsonl
-      const walkJsonl = (dir, depth = 0) => {
-        if (depth > 4) return;
-        const entries = fs.readdirSync(dir, { withFileTypes: true });
-        for (const entry of entries) {
-          const full = path.join(dir, entry.name);
-          if (entry.isDirectory()) {
-            walkJsonl(full, depth + 1);
-          } else if (entry.name.endsWith('.jsonl')) {
-            try {
-              const lines = fs.readFileSync(full, 'utf-8').trim().split('\n');
-              let totalTokensIn = 0;
-              let totalTokensOut = 0;
-              let model = 'unknown';
-              let lastTimestamp = null;
+    const walkJsonl = (dir, depth = 0) => {
+      if (depth > 4) return;
+      let entries;
+      try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+      for (const entry of entries) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          walkJsonl(full, depth + 1);
+        } else if (entry.name.endsWith('.jsonl')) {
+          try {
+            const raw = fs.readFileSync(full, 'utf-8').trim();
+            if (!raw) continue;
+            const lines = raw.split('\n');
+            let totalTokensIn = 0;
+            let totalTokensOut = 0;
+            let totalCacheRead = 0;
+            let totalCacheWrite = 0;
+            let model = 'unknown';
+            let lastTimestamp = null;
+            const seenMessageIds = new Set();
 
-              for (const line of lines) {
-                try {
-                  const record = JSON.parse(line);
-                  if (record.usage) {
-                    totalTokensIn += record.usage.input_tokens || 0;
-                    totalTokensOut += record.usage.output_tokens || 0;
-                  }
-                  if (record.model) model = record.model;
-                  if (record.timestamp) lastTimestamp = record.timestamp;
-                } catch { /* skip malformed lines */ }
-              }
+            for (const line of lines) {
+              try {
+                const record = JSON.parse(line);
+                const msg = record.message;
+                const usage = msg?.usage || record.usage;
+                if (usage) {
+                  // Deduplicate streaming snapshots of the same message ID
+                  const msgId = msg?.id;
+                  if (msgId && seenMessageIds.has(msgId)) continue;
+                  if (msgId) seenMessageIds.add(msgId);
 
-              if (totalTokensIn > 0 || totalTokensOut > 0) {
-                sessions.push({
-                  id: path.basename(full, '.jsonl'),
-                  source: 'claude-code',
-                  project: path.basename(path.dirname(full)),
-                  model,
-                  tokensIn: totalTokensIn,
-                  tokensOut: totalTokensOut,
-                  totalTokens: totalTokensIn + totalTokensOut,
-                  lastActivity: lastTimestamp || fs.statSync(full).mtime.toISOString(),
-                  file: full
-                });
-              }
-            } catch { /* skip unreadable files */ }
-          }
+                  totalTokensIn += usage.input_tokens || 0;
+                  totalTokensOut += usage.output_tokens || 0;
+                  totalCacheRead += usage.cache_read_input_tokens || 0;
+                  totalCacheWrite += usage.cache_creation_input_tokens || 0;
+                }
+                if (msg?.model) model = msg.model;
+                else if (record.model) model = record.model;
+                if (record.timestamp) lastTimestamp = record.timestamp;
+              } catch { /* skip malformed lines */ }
+            }
+
+            const total = totalTokensIn + totalTokensOut + totalCacheRead + totalCacheWrite;
+            if (total > 0) {
+              const stat = fs.statSync(full);
+              sessions.push({
+                id: path.basename(full, '.jsonl'),
+                source: 'claude-code',
+                project: path.basename(path.dirname(full)),
+                model,
+                tokensIn: totalTokensIn,
+                tokensOut: totalTokensOut,
+                cacheRead: totalCacheRead,
+                cacheWrite: totalCacheWrite,
+                totalTokens: total,
+                lastActivity: lastTimestamp || stat.mtime.toISOString(),
+                file: full
+              });
+            }
+          } catch { /* skip unreadable files */ }
         }
-      };
-
-      if (fs.existsSync(projectsDir)) {
-        walkJsonl(projectsDir);
       }
+    };
+
+    try {
+      if (fs.existsSync(projectsDir)) walkJsonl(projectsDir);
     } catch (e) {
       console.error('[local-sessions] Error reading Claude Code logs:', e.message);
     }
     return sessions;
   }
 
-  /**
-   * Read Claude Desktop sandbox sessions (MS Store version)
-   */
   readDesktopSessions(tempDir) {
     const sessions = [];
     try {
       const entries = fs.readdirSync(tempDir, { withFileTypes: true });
       for (const entry of entries) {
         if (!entry.isDirectory()) continue;
-        // Skip sandbox-status directories
-        if (entry.name.startsWith('C--')) continue;
-        // Skip 's' directory (scratchpad/venv)
-        if (entry.name === 's') continue;
+        if (entry.name.startsWith('C--') || entry.name === 's') continue;
 
         const sessionDir = path.join(tempDir, entry.name);
         try {
@@ -128,9 +125,7 @@ export class LocalSessionsProvider {
             if (sub.isDirectory()) {
               conversationCount++;
               const stat = fs.statSync(path.join(sessionDir, sub.name));
-              if (!lastActivity || stat.mtime > lastActivity) {
-                lastActivity = stat.mtime;
-              }
+              if (!lastActivity || stat.mtime > lastActivity) lastActivity = stat.mtime;
             }
           }
 
@@ -151,45 +146,40 @@ export class LocalSessionsProvider {
     return sessions;
   }
 
-  /**
-   * Scan all paths and aggregate session data
-   */
   scan() {
     const allSessions = [];
     const searchPaths = this.getSearchPaths();
 
     for (const searchPath of searchPaths) {
       const basename = path.basename(searchPath);
-
       if (basename === 'projects') {
-        // Claude Code JSONL logs
         allSessions.push(...this.readClaudeCodeLogs(searchPath));
       } else if (basename === 'claude' && searchPath.includes('Temp')) {
-        // Claude Desktop sandbox sessions
         allSessions.push(...this.readDesktopSessions(searchPath));
       }
     }
 
-    // Update sessions map
     this._sessions.clear();
     for (const session of allSessions) {
       this._sessions.set(session.id, session);
     }
 
-    // Calculate aggregates
+    const now = Date.now();
     const aggregate = {
       timestamp: new Date().toISOString(),
       totalSessions: allSessions.length,
       activeSessions: allSessions.filter(s =>
-        s.lastActivity && (Date.now() - new Date(s.lastActivity).getTime()) < 300000
+        s.lastActivity && (now - new Date(s.lastActivity).getTime()) < 300000
       ).length,
       sources: [...new Set(allSessions.map(s => s.source))],
       tokens: {
         totalIn: allSessions.reduce((sum, s) => sum + (s.tokensIn || 0), 0),
         totalOut: allSessions.reduce((sum, s) => sum + (s.tokensOut || 0), 0),
+        cacheRead: allSessions.reduce((sum, s) => sum + (s.cacheRead || 0), 0),
+        cacheWrite: allSessions.reduce((sum, s) => sum + (s.cacheWrite || 0), 0),
         total: allSessions.reduce((sum, s) => sum + (s.totalTokens || 0), 0)
       },
-      sessions: allSessions,
+      sessions: allSessions.sort((a, b) => new Date(b.lastActivity) - new Date(a.lastActivity)),
       searchPaths
     };
 
@@ -198,6 +188,7 @@ export class LocalSessionsProvider {
   }
 
   start() {
+    if (this._timer) return this;
     this.scan();
     this._timer = setInterval(() => this.scan(), this.pollInterval);
     return this;

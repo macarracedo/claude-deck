@@ -6,3 +6,9 @@ Thumbs.db
 
 # Config with credentials
 # (config.json is in ~/.claude-deck/, not in the repo)
+
+dist/
+
+# Local only: original photos (they contain GPS metadata) and working notes
+screenshots/
+HANDOFF.md

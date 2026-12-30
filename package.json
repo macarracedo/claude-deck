@@ -1,28 +1,33 @@
 {
   "name": "claude-deck",
-  "version": "0.2.0",
-  "description": "Monitor Claude usage and sessions from your Ulanzi D200X deck",
+  "version": "0.3.0",
+  "description": "Multi-provider AI quota & session dashboard (Claude + Antigravity CLI) for Ulanzi D200X",
   "type": "module",
   "main": "src/bridge-server.js",
   "scripts": {
     "start": "node src/bridge-server.js",
     "dev": "node --watch src/bridge-server.js",
+    "build": "node scripts/build-plugin.js",
     "install-plugin": "node scripts/install-plugin.js",
-    "test": "node src/test-providers.js"
+    "test": "npm run test:plugin && npm run test:providers",
+    "test:plugin": "node --test test/plugin.test.js",
+    "test:providers": "node src/test-providers.js"
   },
   "keywords": [
     "claude",
+    "antigravity",
+    "codexbar",
     "ulanzi",
     "d200x",
     "stream-deck",
     "anthropic",
     "ai-tools"
   ],
-  "author": "Manuel Couto",
+  "author": "Manuel Alonso Carracedo",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/manucouto1/claude-deck"
+    "url": "https://github.com/macarracedo/claude-deck"
   },
   "engines": {
     "node": ">=18.0.0"

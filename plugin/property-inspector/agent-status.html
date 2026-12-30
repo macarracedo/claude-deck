@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8">
+  <title>Claude Deck — Agent Status</title>
+  <link rel="stylesheet" href="../libs/plugin-common-html/css/uspi.css">
+  <link rel="stylesheet" href="inspector.css">
+</head>
+<body>
+  <div class="uspi-wrapper">
+    <form id="settings">
+      <div class="uspi-item" id="providerRow">
+        <div class="uspi-item-label" data-localize>Show</div>
+        <select class="uspi-item-value" name="provider">
+          <option value="all" data-localize>Claude + Antigravity</option>
+          <option value="claude" data-localize>Claude</option>
+          <option value="antigravity" data-localize>Antigravity CLI</option>
+        </select>
+      </div>
+      <div class="uspi-item" id="pressRow">
+        <div class="uspi-item-label" data-localize>On press</div>
+        <select class="uspi-item-value" name="press">
+          <option value="refresh" data-localize>Refresh</option>
+          <option value="dashboard" data-localize>Open dashboard</option>
+        </select>
+      </div>
+    </form>
+    <div id="shared"></div>
+  </div>
+
+  <script src="../libs/plugin-common-html/js/constants.js"></script>
+  <script src="../libs/plugin-common-html/js/eventEmitter.js"></script>
+  <script src="../libs/plugin-common-html/js/timers.js"></script>
+  <script src="../libs/plugin-common-html/js/utils.js"></script>
+  <script src="../libs/plugin-common-html/js/ulanziApi.js"></script>
+  <script src="../plugin/settings.js"></script>
+  <script src="inspector.js"></script>
+  <script>
+    ClaudeDeckInspector.start({ fallbackAction: 'agentstatus' });
+  </script>
+</body>
+</html>

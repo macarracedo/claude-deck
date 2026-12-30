@@ -1,29 +1,153 @@
 /**
- * Anthropic API Usage Provider
+ * Anthropic / Claude Usage Provider
  *
- * Fetches real usage data from Anthropic's API.
- * Inspired by CodexBar's approach.
- *
- * Data sources (in order of preference):
- * 1. OAuth usage API (api.anthropic.com/api/oauth/usage) — requires OAuth token
- * 2. Session cookie from claude.ai — reads usage from settings endpoint
- * 3. API key — for token counting on API calls
+ * Fetches real Claude quota usage using (in order of preference):
+ * 1. Claude Code CLI OAuth token (auto-read from ~/.claude/.credentials.json
+ *    or explicit oauthToken) -> api.anthropic.com/api/oauth/usage
+ *    with header `anthropic-beta: oauth-2025-04-20` (no Cloudflare challenges).
+ * 2. claude.ai sessionKey cookie -> /api/organizations + /api/organizations/{id}/usage
+ *    (minimal headers so Cloudflare does not flag the request).
+ * 3. API key placeholder / fallback notice (Anthropic API keys do not expose
+ *    claude.ai subscription quotas).
  */
 
 import https from 'node:https';
-import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
 
 const ANTHROPIC_USAGE_URL = 'https://api.anthropic.com/api/oauth/usage';
-const CLAUDE_AI_ORGS_URL = 'https://claude.ai/api/organizations';
-// Usage endpoint requires orgId: /api/organizations/{orgId}/usage
+const CLAUDE_CREDENTIALS_PATH = path.join(os.homedir(), '.claude', '.credentials.json');
+
+function toSeverity(pct) {
+  if (pct >= 90) return 'critical';
+  if (pct >= 75) return 'warning';
+  return 'normal';
+}
+
+function normalizeExtraUsage(extra) {
+  if (!extra || !extra.is_enabled) return { enabled: false };
+  const decimals = typeof extra.decimal_places === 'number' ? extra.decimal_places : 2;
+  const scale = Math.pow(10, decimals);
+  const used = typeof extra.used_credits === 'number' ? extra.used_credits / scale : 0;
+  const limit = typeof extra.monthly_limit === 'number' ? extra.monthly_limit / scale : 0;
+  const pct = typeof extra.utilization === 'number'
+    ? extra.utilization
+    : (limit > 0 ? (used / limit) * 100 : 0);
+  return {
+    enabled: true,
+    used,
+    limit,
+    percentUsed: pct,
+    currency: extra.currency || 'USD',
+    spendLimitReached: !!extra.spend_limit_reached
+  };
+}
+
+function normalizeClaudeUsagePayload(raw, { source, providerName, organization = null, plan = 'pro' }) {
+  const session = raw.five_hour || {};
+  const weekly = raw.seven_day || {};
+  const limits = Array.isArray(raw.limits) ? raw.limits : [];
+
+  const sessionPct = Number(session.utilization_precise ?? session.utilization ?? 0);
+  const weeklyPct = Number(weekly.utilization_precise ?? weekly.utilization ?? 0);
+
+  const normalizedLimits = [];
+  if (raw.five_hour) {
+    normalizedLimits.push({
+      id: 'five_hour',
+      kind: 'session',
+      group: 'session',
+      label: '5h Session',
+      percent: sessionPct,
+      percentRemaining: Math.max(0, 100 - sessionPct),
+      severity: toSeverity(sessionPct),
+      resetsAt: session.resets_at || null
+    });
+  }
+  if (raw.seven_day) {
+    normalizedLimits.push({
+      id: 'seven_day',
+      kind: 'weekly_all',
+      group: 'weekly',
+      label: '7d Weekly',
+      percent: weeklyPct,
+      percentRemaining: Math.max(0, 100 - weeklyPct),
+      severity: toSeverity(weeklyPct),
+      resetsAt: weekly.resets_at || null
+    });
+  }
+  for (const l of limits) {
+    if (l.kind === 'session' || l.kind === 'weekly_all') continue;
+    if (l.is_active === false) continue;
+    const p = Number(l.percent_precise ?? l.percent ?? 0);
+    normalizedLimits.push({
+      id: l.kind,
+      kind: l.kind,
+      group: l.group || 'other',
+      label: l.kind,
+      percent: p,
+      percentRemaining: Math.max(0, 100 - p),
+      severity: l.severity || toSeverity(p),
+      resetsAt: l.resets_at || null
+    });
+  }
+
+  const mostUrgent = normalizedLimits.length > 0
+    ? [...normalizedLimits].sort((a, b) => b.percent - a.percent)[0]
+    : null;
+
+  const extraUsage = normalizeExtraUsage(raw.extra_usage);
+
+  return {
+    id: 'claude',
+    name: 'Claude',
+    shortName: 'CLD',
+    color: '#e94560',
+    status: 'connected',
+    provider: providerName,
+    source,
+    organization: organization || 'personal',
+    timestamp: new Date().toISOString(),
+    plan: plan || 'pro',
+    session: {
+      percentUsed: sessionPct,
+      percentRemaining: Math.max(0, 100 - sessionPct),
+      resetsAt: session.resets_at || null,
+      label: '5h',
+      severity: toSeverity(sessionPct)
+    },
+    weekly: {
+      percentUsed: weeklyPct,
+      percentRemaining: Math.max(0, 100 - weeklyPct),
+      resetsAt: weekly.resets_at || null,
+      label: '7d',
+      severity: toSeverity(weeklyPct)
+    },
+    limits: normalizedLimits,
+    mostUrgent,
+    extraUsage,
+    // Legacy fields for backward compat with older plugin/API callers
+    usage: {
+      messagesUsed: 0,
+      messagesLimit: 0,
+      messagesRemaining: 0,
+      resetAt: session.resets_at || weekly.resets_at || null,
+      percentUsed: sessionPct
+    },
+    error: null,
+    raw
+  };
+}
 
 export class AnthropicApiProvider {
   constructor(config = {}) {
-    this.sessionKey = config.sessionKey || null;    // claude.ai sessionKey cookie
-    this.oauthToken = config.oauthToken || null;    // OAuth token (from Claude CLI)
-    this.apiKey = config.apiKey || null;             // Anthropic API key
+    this.sessionKey = config.sessionKey || null;
+    this.oauthToken = config.oauthToken || null;
+    this.apiKey = config.apiKey || null;
     this.orgId = config.orgId || null;
-    this.pollInterval = config.pollInterval || 60000; // 1 minute
+    this.autoReadClaudeCredentials = config.autoReadClaudeCredentials !== false;
+    this.pollInterval = config.pollInterval || 60000;
     this._timer = null;
     this._lastData = null;
     this._lastError = null;
@@ -31,10 +155,35 @@ export class AnthropicApiProvider {
   }
 
   /**
-   * Make an HTTPS GET request to claude.ai with session cookie
+   * Discover OAuth credentials from ~/.claude/.credentials.json when enabled
+   */
+  _readClaudeCliCredentials() {
+    if (!this.autoReadClaudeCredentials) return null;
+    try {
+      if (!fs.existsSync(CLAUDE_CREDENTIALS_PATH)) return null;
+      const parsed = JSON.parse(fs.readFileSync(CLAUDE_CREDENTIALS_PATH, 'utf-8'));
+      const oauth = parsed?.claudeAiOauth;
+      if (!oauth?.accessToken) return null;
+      const expired = typeof oauth.expiresAt === 'number' && Date.now() >= oauth.expiresAt;
+      return {
+        accessToken: oauth.accessToken,
+        subscriptionType: oauth.subscriptionType || 'pro',
+        rateLimitTier: oauth.rateLimitTier || null,
+        organizationUuid: oauth.organizationUuid || null,
+        expiresAt: oauth.expiresAt || null,
+        expired
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * HTTPS GET to claude.ai with sessionKey cookie.
+   * Deliberately omits Origin/Referer and full Chrome UA string to avoid Cloudflare bot blocks.
    */
   _claudeRequest(urlPath) {
-    return new Promise((resolve, reject) => {
+    return new Promise((resolve) => {
       const options = {
         hostname: 'claude.ai',
         path: urlPath,
@@ -42,9 +191,7 @@ export class AnthropicApiProvider {
         headers: {
           'Cookie': `sessionKey=${this.sessionKey}`,
           'Accept': 'application/json',
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-          'Referer': 'https://claude.ai/',
-          'Origin': 'https://claude.ai'
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
         }
       };
 
@@ -59,40 +206,32 @@ export class AnthropicApiProvider {
               resolve({ ok: false, error: `Parse error: ${e.message}`, body: data.substring(0, 300) });
             }
           } else {
-            // Detect Cloudflare challenge vs real API error
             const isCloudflare = data.includes('Just a moment') || data.includes('cf-browser-verification') || data.includes('cloudflare');
-            const bodyPreview = data.substring(0, 300);
             let errorMsg = `HTTP ${res.statusCode}`;
             if (isCloudflare) {
-              errorMsg = `Cloudflare blocked (HTTP ${res.statusCode}) — your network/IP may be flagged. Try refreshing your sessionKey.`;
+              errorMsg = `Cloudflare blocked (HTTP ${res.statusCode}) — try using Claude CLI OAuth instead of sessionKey.`;
             } else if (res.statusCode === 401) {
               errorMsg = 'Session key expired or invalid (HTTP 401). Get a fresh one from claude.ai cookies.';
             } else if (res.statusCode === 403) {
-              errorMsg = `Access denied (HTTP 403). Session key may be expired or invalid.`;
+              errorMsg = 'Access denied (HTTP 403). Session key may be expired or invalid.';
             }
-            console.log(`[api] Request to ${urlPath} failed: ${errorMsg}`);
-            console.log(`[api] Response body preview: ${bodyPreview.replace(/\n/g, ' ').substring(0, 200)}`);
-            resolve({ ok: false, status: res.statusCode, error: errorMsg, isCloudflare, body: bodyPreview });
+            console.log(`[claude] Request to ${urlPath} failed: ${errorMsg}`);
+            resolve({ ok: false, status: res.statusCode, error: errorMsg, isCloudflare });
           }
         });
       });
-      req.on('error', (e) => {
-        console.log(`[api] Network error on ${urlPath}: ${e.message}`);
-        resolve({ ok: false, error: `Network error: ${e.message}` });
-      });
+      req.on('error', (e) => resolve({ ok: false, error: `Network error: ${e.message}` }));
       req.setTimeout(10000, () => { req.destroy(); resolve({ ok: false, error: 'Request timed out (10s)' }); });
       req.end();
     });
   }
 
   /**
-   * Fetch usage data from claude.ai using session cookie
-   * Two-step: 1) GET /api/organizations → orgId, 2) GET /api/organizations/{orgId}/usage
+   * Fetch usage from claude.ai using session cookie
    */
   async fetchWithSessionKey() {
     if (!this.sessionKey) return null;
 
-    // Step 1: Get organization ID
     const orgsResult = await this._claudeRequest('/api/organizations');
     if (!orgsResult.ok) {
       this._lastError = {
@@ -102,27 +241,22 @@ export class AnthropicApiProvider {
         isCloudflare: orgsResult.isCloudflare || false,
         time: new Date().toISOString()
       };
-      console.log(`[api] ❌ Failed to fetch organizations: ${orgsResult.error}`);
       return null;
     }
 
     const orgs = orgsResult.data;
     if (!Array.isArray(orgs) || orgs.length === 0) {
-      console.log('[api] No organizations found for this sessionKey');
+      this._lastError = { step: 'organizations', error: 'No organizations found for sessionKey', time: new Date().toISOString() };
       return null;
     }
 
-    // Use the configured orgId, or fall back to the first org
-    const orgId = this.orgId || orgs[0]?.uuid;
+    const org = orgs.find(o => o.uuid === this.orgId) || orgs[0];
+    const orgId = org?.uuid;
     if (!orgId) {
-      console.log('[api] Could not determine organization ID');
+      this._lastError = { step: 'organizations', error: 'Could not determine organization ID', time: new Date().toISOString() };
       return null;
     }
 
-    const orgName = orgs.find(o => o.uuid === orgId)?.name || orgs[0]?.name || 'unknown';
-    console.log(`[api] Using org: ${orgName} (${orgId})`);
-
-    // Step 2: Get usage data
     const usageResult = await this._claudeRequest(`/api/organizations/${orgId}/usage`);
     if (!usageResult.ok) {
       this._lastError = {
@@ -132,31 +266,37 @@ export class AnthropicApiProvider {
         isCloudflare: usageResult.isCloudflare || false,
         time: new Date().toISOString()
       };
-      console.log(`[api] ❌ Failed to fetch usage: ${usageResult.error}`);
       return null;
     }
 
-    // Success — clear errors
     this._lastError = null;
-    return this._normalizeClaudeAiUsage(usageResult.data, orgName);
+    const plan = org.billing_type === 'stripe_subscription' ? 'pro' : (org.billing_type || org.plan || 'pro');
+    return normalizeClaudeUsagePayload(usageResult.data, {
+      source: 'session-cookie',
+      providerName: 'claude.ai',
+      organization: org.name || 'unknown',
+      plan
+    });
   }
 
   /**
-   * Fetch usage from OAuth usage API
+   * Fetch usage from Anthropic OAuth usage API using explicit or auto-discovered token
    */
-  async fetchWithOAuth() {
-    if (!this.oauthToken) return null;
+  async fetchWithOAuth(explicitToken = null, meta = {}) {
+    const token = explicitToken || this.oauthToken;
+    if (!token) return null;
 
-    return new Promise((resolve, reject) => {
+    return new Promise((resolve) => {
       const url = new URL(ANTHROPIC_USAGE_URL);
       const options = {
         hostname: url.hostname,
         path: url.pathname,
         method: 'GET',
         headers: {
-          'Authorization': `Bearer ${this.oauthToken}`,
+          'Authorization': `Bearer ${token}`,
           'Accept': 'application/json',
-          'User-Agent': 'claude-deck/0.2.0'
+          'anthropic-beta': 'oauth-2025-04-20',
+          'User-Agent': 'claude-deck/0.3.0'
         }
       };
 
@@ -164,61 +304,129 @@ export class AnthropicApiProvider {
         let data = '';
         res.on('data', chunk => data += chunk);
         res.on('end', () => {
-          try {
-            if (res.statusCode === 200) {
+          if (res.statusCode === 200) {
+            try {
               const parsed = JSON.parse(data);
-              resolve(this._normalizeOAuthUsage(parsed));
-            } else {
-              console.log(`[api] OAuth fetch failed: HTTP ${res.statusCode} from api.anthropic.com`);
+              this._lastError = null;
+              resolve(normalizeClaudeUsagePayload(parsed, {
+                source: meta.source || 'oauth',
+                providerName: 'anthropic-oauth',
+                organization: meta.organizationUuid || null,
+                plan: meta.subscriptionType || 'pro'
+              }));
+            } catch (e) {
+              this._lastError = { step: 'oauth-parse', error: `OAuth parse error: ${e.message}`, time: new Date().toISOString() };
               resolve(null);
             }
-          } catch (e) {
-            console.log(`[api] OAuth parse error: ${e.message}`);
+          } else {
+            const msg = res.statusCode === 401
+              ? 'OAuth token expired (HTTP 401). Run `claude auth login` or refresh token.'
+              : `OAuth usage fetch failed (HTTP ${res.statusCode})`;
+            this._lastError = { step: 'oauth', error: msg, status: res.statusCode, time: new Date().toISOString() };
+            console.log(`[claude] ${msg}`);
             resolve(null);
           }
         });
       });
-      req.on('error', (e) => { console.log(`[api] OAuth network error: ${e.message}`); resolve(null); });
-      req.setTimeout(10000, () => { req.destroy(); console.log('[api] OAuth request timed out'); resolve(null); });
+      req.on('error', (e) => {
+        this._lastError = { step: 'oauth', error: `OAuth network error: ${e.message}`, time: new Date().toISOString() };
+        resolve(null);
+      });
+      req.setTimeout(10000, () => {
+        req.destroy();
+        this._lastError = { step: 'oauth', error: 'OAuth request timed out (10s)', time: new Date().toISOString() };
+        resolve(null);
+      });
       req.end();
     });
   }
 
-  /**
-   * Fetch usage data, trying all available methods
-   */
-  async fetch() {
-    // Try OAuth first (most reliable)
-    let data = await this.fetchWithOAuth();
-    if (data) {
-      data.source = 'oauth';
-      this._lastData = data;
-      this._notify(data);
-      return data;
-    }
+  hasAnyCredentials() {
+    if (this.oauthToken || this.sessionKey || this.apiKey) return true;
+    const cli = this._readClaudeCliCredentials();
+    return !!(cli && !cli.expired);
+  }
 
-    // Then try session cookie
-    data = await this.fetchWithSessionKey();
-    if (data) {
-      data.source = 'session-cookie';
-      this._lastData = data;
-      this._notify(data);
-      return data;
-    }
-
-    // Fallback: return last known or empty
-    const empty = this._emptyUsage();
-    if (!this.sessionKey && !this.oauthToken && !this.apiKey) {
-      this._lastError = { step: 'config', error: 'No credentials configured. Add a sessionKey, OAuth token, or API key.', time: new Date().toISOString() };
-    }
-    return this._lastData || empty;
+  getCredentialStatus() {
+    const cli = this._readClaudeCliCredentials();
+    return {
+      hasSessionKey: !!this.sessionKey,
+      hasOAuthToken: !!this.oauthToken,
+      hasApiKey: !!this.apiKey,
+      autoReadClaudeCredentials: this.autoReadClaudeCredentials,
+      hasCliCredentials: !!cli,
+      cliCredentialsExpired: !!cli?.expired,
+      cliSubscriptionType: cli?.subscriptionType || null,
+      cliExpiresAt: cli?.expiresAt ? new Date(cli.expiresAt).toISOString() : null
+    };
   }
 
   /**
-   * Start polling for usage data
+   * Fetch usage data, trying all available methods in priority order
    */
+  async fetch() {
+    // 1. Explicit OAuth token override
+    if (this.oauthToken) {
+      const data = await this.fetchWithOAuth(this.oauthToken, { source: 'oauth-config' });
+      if (data) {
+        this._lastData = data;
+        this._notify(data);
+        return data;
+      }
+    }
+
+    // 2. Auto-discovered Claude Code CLI OAuth credentials (~/.claude/.credentials.json)
+    const cliCreds = this._readClaudeCliCredentials();
+    if (cliCreds && !cliCreds.expired) {
+      const data = await this.fetchWithOAuth(cliCreds.accessToken, {
+        source: 'claude-cli-oauth',
+        subscriptionType: cliCreds.subscriptionType,
+        organizationUuid: cliCreds.organizationUuid
+      });
+      if (data) {
+        this._lastData = data;
+        this._notify(data);
+        return data;
+      }
+    } else if (cliCreds?.expired && !this.sessionKey) {
+      this._lastError = {
+        step: 'oauth-cli',
+        error: 'Claude CLI OAuth token expired. Run `claude` or `claude auth login` to refresh.',
+        time: new Date().toISOString()
+      };
+    }
+
+    // 3. claude.ai sessionKey cookie fallback
+    if (this.sessionKey) {
+      const data = await this.fetchWithSessionKey();
+      if (data) {
+        this._lastData = data;
+        this._notify(data);
+        return data;
+      }
+    }
+
+    if (!this.hasAnyCredentials() && !this._lastError) {
+      this._lastError = {
+        step: 'config',
+        error: 'No Claude credentials found. Log in with `claude` CLI or add a sessionKey in /settings.',
+        time: new Date().toISOString()
+      };
+    }
+
+    if (this._lastData) {
+      return { ...this._lastData, stale: true, error: this._lastError };
+    }
+    return this._emptyUsage();
+  }
+
+  getLastData() {
+    return this._lastData;
+  }
+
   start() {
-    this.fetch(); // immediate first fetch
+    if (this._timer) return this;
+    this.fetch();
     this._timer = setInterval(() => this.fetch(), this.pollInterval);
     return this;
   }
@@ -239,96 +447,26 @@ export class AnthropicApiProvider {
 
   _notify(data) {
     for (const listener of this._listeners) {
-      try { listener(data); } catch (e) { console.error('[provider] listener error:', e); }
+      try { listener(data); } catch (e) { console.error('[claude] listener error:', e); }
     }
-  }
-
-  _normalizeClaudeAiUsage(raw, orgName) {
-    // claude.ai /api/organizations/{orgId}/usage returns:
-    //   five_hour: { utilization, utilization_precise, resets_at }  — 5-hour session window
-    //   seven_day: { utilization, utilization_precise, resets_at }  — weekly window
-    //   limits: [{ kind, group, percent, severity, resets_at, percent_precise }]
-    //   extra_usage: { is_enabled, ... }
-
-    const session = raw.five_hour || {};
-    const weekly = raw.seven_day || {};
-    const limits = Array.isArray(raw.limits) ? raw.limits : [];
-
-    const activeLimits = limits.filter(l => l.is_active !== false);
-    const criticalLimit = activeLimits.find(l => l.severity === 'critical');
-    const mostUrgent = criticalLimit || activeLimits[0] || null;
-
-    const sessionPct = session.utilization_precise ?? session.utilization ?? 0;
-    const weeklyPct = weekly.utilization_precise ?? weekly.utilization ?? 0;
-
-    console.log(`[api] Usage: session ${sessionPct}%, weekly ${weeklyPct}%`);
-
-    return {
-      provider: 'claude.ai',
-      organization: orgName || 'unknown',
-      timestamp: new Date().toISOString(),
-      plan: 'pro',
-      session: {
-        percentUsed: sessionPct,
-        resetsAt: session.resets_at || null,
-        label: '5-hour'
-      },
-      weekly: {
-        percentUsed: weeklyPct,
-        resetsAt: weekly.resets_at || null,
-        label: '7-day'
-      },
-      limits: activeLimits.map(l => ({
-        kind: l.kind,
-        group: l.group,
-        percent: l.percent_precise ?? l.percent ?? 0,
-        severity: l.severity || 'normal',
-        resetsAt: l.resets_at || null
-      })),
-      mostUrgent: mostUrgent ? {
-        kind: mostUrgent.kind,
-        percent: mostUrgent.percent_precise ?? mostUrgent.percent ?? 0,
-        severity: mostUrgent.severity,
-        resetsAt: mostUrgent.resets_at || null
-      } : null,
-      extraUsage: {
-        enabled: raw.extra_usage?.is_enabled || false
-      },
-      // Legacy fields for backward compat with plugin
-      usage: {
-        messagesUsed: 0,
-        messagesLimit: 0,
-        messagesRemaining: 0,
-        resetAt: session.resets_at || weekly.resets_at || null,
-        percentUsed: sessionPct
-      },
-      raw
-    };
-  }
-
-  _normalizeOAuthUsage(raw) {
-    return {
-      provider: 'anthropic-oauth',
-      timestamp: new Date().toISOString(),
-      plan: raw.plan || 'unknown',
-      usage: {
-        messagesUsed: raw.daily_usage ?? raw.messages_used ?? 0,
-        messagesLimit: raw.daily_limit ?? raw.messages_limit ?? 0,
-        messagesRemaining: (raw.daily_limit ?? 0) - (raw.daily_usage ?? 0),
-        resetAt: raw.reset_at || null,
-        percentUsed: raw.daily_limit
-          ? Math.round((raw.daily_usage / raw.daily_limit) * 100)
-          : 0
-      },
-      raw
-    };
   }
 
   _emptyUsage() {
     return {
+      id: 'claude',
+      name: 'Claude',
+      shortName: 'CLD',
+      color: '#e94560',
+      status: 'error',
       provider: 'none',
+      source: 'none',
       timestamp: new Date().toISOString(),
       plan: 'unknown',
+      session: { percentUsed: 0, percentRemaining: 0, resetsAt: null, label: '5h', severity: 'unknown' },
+      weekly: { percentUsed: 0, percentRemaining: 0, resetsAt: null, label: '7d', severity: 'unknown' },
+      limits: [],
+      mostUrgent: null,
+      extraUsage: { enabled: false },
       usage: {
         messagesUsed: 0,
         messagesLimit: 0,
@@ -336,7 +474,7 @@ export class AnthropicApiProvider {
         resetAt: null,
         percentUsed: 0
       },
-      source: 'none'
+      error: this._lastError
     };
   }
 }

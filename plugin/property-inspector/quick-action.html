@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8">
+  <title>Claude Deck — Quick Action</title>
+  <link rel="stylesheet" href="../libs/plugin-common-html/css/uspi.css">
+  <link rel="stylesheet" href="inspector.css">
+</head>
+<body>
+  <div class="uspi-wrapper">
+    <form id="settings">
+      <div class="uspi-item" id="actionTypeRow">
+        <div class="uspi-item-label" data-localize>Action</div>
+        <select class="uspi-item-value" name="actionType">
+          <option value="refresh" data-localize>Refresh all providers</option>
+          <option value="settings" data-localize>Open dashboard</option>
+          <option value="cycle" data-localize>Switch page on cycling buttons</option>
+        </select>
+      </div>
+      <div class="uspi-item" id="labelRow">
+        <div class="uspi-item-label" data-localize>Label</div>
+        <input type="text" class="uspi-item-value" name="label" maxlength="18" placeholder="Default" data-localize>
+      </div>
+    </form>
+    <div id="shared"></div>
+  </div>
+
+  <script src="../libs/plugin-common-html/js/constants.js"></script>
+  <script src="../libs/plugin-common-html/js/eventEmitter.js"></script>
+  <script src="../libs/plugin-common-html/js/timers.js"></script>
+  <script src="../libs/plugin-common-html/js/utils.js"></script>
+  <script src="../libs/plugin-common-html/js/ulanziApi.js"></script>
+  <script src="../plugin/settings.js"></script>
+  <script src="inspector.js"></script>
+  <script>
+    ClaudeDeckInspector.start({ fallbackAction: 'quickaction' });
+  </script>
+</body>
+</html>

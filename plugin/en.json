@@ -1,22 +1,64 @@
 {
   "Name": "Claude Deck",
-  "Description": "Monitor and control Claude Desktop sessions from your Ulanzi D200X",
-  "Actions": {
-    "AgentStatus": {
+  "Description": "Multi-provider AI quota bar (Claude & Antigravity CLI) for your Ulanzi D200X.",
+  "Actions": [
+    {
       "Name": "Agent Status",
-      "Tooltip": "Shows the current status of a Claude session"
+      "Tooltip": "Shows Claude & Antigravity CLI status and active sessions"
     },
-    "TokenCounter": {
+    {
       "Name": "Token Counter",
-      "Tooltip": "Displays token usage for the current session or daily total"
+      "Tooltip": "Quota gauge that cycles through Both / Claude / Antigravity on press"
     },
-    "QuickAction": {
+    {
       "Name": "Quick Action",
-      "Tooltip": "Trigger actions: new chat, approve tool use, cancel"
+      "Tooltip": "Refresh all providers, open the dashboard or switch pages"
     },
-    "SessionInfo": {
+    {
       "Name": "Session Info",
-      "Tooltip": "Shows session name, model, and elapsed time"
+      "Tooltip": "Claude + Antigravity CLI overview, also for the wide key"
+    },
+    {
+      "Name": "Provider Quota",
+      "Tooltip": "Dedicated quota gauge for Claude, Antigravity CLI, or most urgent"
     }
+  ],
+  "Localization": {
+    "used": "used",
+    "Disconnected — it starts with Ulanzi Studio": "Disconnected — it starts with Ulanzi Studio",
+    "Default": "Default",
+    "Action": "Action",
+    "Refresh all providers": "Refresh all providers",
+    "Open dashboard": "Open dashboard",
+    "Switch page on cycling buttons": "Switch page on cycling buttons",
+    "Label": "Label",
+    "Show": "Show",
+    "Claude + Antigravity": "Claude + Antigravity",
+    "Claude": "Claude",
+    "Antigravity CLI": "Antigravity CLI",
+    "On press": "On press",
+    "Refresh": "Refresh",
+    "Cycle through pages": "Cycle through pages",
+    "Closest to its limit": "Closest to its limit",
+    "Pages": "Pages",
+    "Both": "Both",
+    "Style": "Style",
+    "Bars": "Bars",
+    "Ring gauge": "Ring gauge",
+    "Concentric rings": "Concentric rings",
+    "Numbers only": "Numbers only",
+    "Wide key (458×196)": "Wide key (458×196)",
+    "Window": "Window",
+    "Automatic": "Automatic",
+    "5 hours": "5 hours",
+    "7 days": "7 days",
+    "Metric": "Metric",
+    "% used": "% used",
+    "% left": "% left",
+    "Next page": "Next page",
+    "Bridge": "Bridge",
+    "Bridge URL": "Bridge URL",
+    "Status": "Status",
+    "Open dashboard in browser": "Open dashboard in browser"
   }
 }

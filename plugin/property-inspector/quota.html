@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8">
+  <title>Claude Deck — Quota</title>
+  <link rel="stylesheet" href="../libs/plugin-common-html/css/uspi.css">
+  <link rel="stylesheet" href="inspector.css">
+</head>
+<body>
+  <div class="uspi-wrapper">
+    <form id="settings">
+      <div class="uspi-item" id="providerRow">
+        <div class="uspi-item-label" data-localize>Show</div>
+        <select class="uspi-item-value" name="provider">
+          <option value="cycle" data-localize>Cycle through pages</option>
+          <option value="all" data-localize>Claude + Antigravity</option>
+          <option value="claude" data-localize>Claude</option>
+          <option value="antigravity" data-localize>Antigravity CLI</option>
+          <option value="urgent" data-localize>Closest to its limit</option>
+        </select>
+      </div>
+      <div class="uspi-item" id="cycleItemsRow">
+        <div class="uspi-item-label" data-localize>Pages</div>
+        <div class="uspi-item-value checks">
+          <span><input type="checkbox" id="ciAll" name="cycleItems" value="all"><label for="ciAll" data-localize>Both</label></span>
+          <span><input type="checkbox" id="ciCld" name="cycleItems" value="claude"><label for="ciCld">Claude</label></span>
+          <span><input type="checkbox" id="ciAgy" name="cycleItems" value="antigravity"><label for="ciAgy">Antigravity</label></span>
+        </div>
+      </div>
+      <div class="uspi-item" id="vizRow">
+        <div class="uspi-item-label" data-localize>Style</div>
+        <select class="uspi-item-value" name="viz">
+          <option value="bar" data-localize>Bars</option>
+          <option value="ring" data-localize>Ring gauge</option>
+          <option value="rings" data-localize>Concentric rings</option>
+          <option value="numeric" data-localize>Numbers only</option>
+          <option value="wide" data-localize>Wide key (458×196)</option>
+        </select>
+      </div>
+      <div class="uspi-item" id="windowRow">
+        <div class="uspi-item-label" data-localize>Window</div>
+        <select class="uspi-item-value" name="window">
+          <option value="auto" data-localize>Automatic</option>
+          <option value="session" data-localize>5 hours</option>
+          <option value="weekly" data-localize>7 days</option>
+        </select>
+      </div>
+      <div class="uspi-item" id="metricRow">
+        <div class="uspi-item-label" data-localize>Metric</div>
+        <select class="uspi-item-value" name="metric">
+          <option value="used" data-localize>% used</option>
+          <option value="left" data-localize>% left</option>
+        </select>
+      </div>
+      <div class="uspi-item" id="pressRow">
+        <div class="uspi-item-label" data-localize>On press</div>
+        <select class="uspi-item-value" name="press">
+          <option value="auto" data-localize>Automatic</option>
+          <option value="cycle" data-localize>Next page</option>
+          <option value="refresh" data-localize>Refresh</option>
+          <option value="dashboard" data-localize>Open dashboard</option>
+        </select>
+      </div>
+    </form>
+    <div id="shared"></div>
+  </div>
+
+  <script src="../libs/plugin-common-html/js/constants.js"></script>
+  <script src="../libs/plugin-common-html/js/eventEmitter.js"></script>
+  <script src="../libs/plugin-common-html/js/timers.js"></script>
+  <script src="../libs/plugin-common-html/js/utils.js"></script>
+  <script src="../libs/plugin-common-html/js/ulanziApi.js"></script>
+  <script src="../plugin/settings.js"></script>
+  <script src="inspector.js"></script>
+  <script>
+    const row = (name) => document.getElementById(`${name}Row`);
+
+    ClaudeDeckInspector.start({
+      fallbackAction: 'providerquota',
+      onChange({ provider, cycleItems, viz }) {
+        const cycling = provider === 'cycle';
+        row('cycleItems').hidden = !cycling;
+        row('press').querySelector('[value="cycle"]').hidden = !cycling;
+        // Only Claude has two windows, and these styles already show both.
+        const hasClaudePage = provider === 'claude' || provider === 'urgent' || (cycling && cycleItems.includes('claude'));
+        row('window').hidden = !hasClaudePage || viz === 'rings' || viz === 'wide';
+      }
+    });
+  </script>
+</body>
+</html>

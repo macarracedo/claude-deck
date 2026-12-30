@@ -1,15 +1,15 @@
 {
   "Name": "Claude Deck",
   "Author": "claude-deck contributors",
-  "Version": "0.2.0",
-  "Description": "Monitor Claude usage and sessions from your Ulanzi D200X. See quota usage, active sessions, and trigger quick actions.",
+  "Version": "0.3.0",
+  "Description": "Multi-provider AI quota bar (Claude & Antigravity CLI) for your Ulanzi D200X.",
   "Icon": "assets/icons/plugin-icon",
-  "URL": "https://github.com/manucouto1/claude-deck",
+  "URL": "https://github.com/macarracedo/claude-deck",
   "Category": "AI Tools",
   "CategoryIcon": "assets/icons/category-icon",
   "UUID": "com.claudedeck.ulanzistudio.claudedeck",
   "Type": "JavaScript",
-  "CodePath": "plugin/app.html",
+  "CodePath": "plugin/app.js",
   "CodePathMac": "",
   "CodePathWin": "",
   "PrivateAPI": false,
@@ -30,9 +30,9 @@
     {
       "Name": "Agent Status",
       "UUID": "com.claudedeck.ulanzistudio.claudedeck.agentstatus",
-      "Tooltip": "Shows Claude status and connection indicator",
+      "Tooltip": "Shows Claude & Antigravity CLI status and active sessions",
       "Icon": "assets/icons/agent-status",
-      "PropertyInspectorPath": "property-inspector/agent-status/inspector.html",
+      "PropertyInspectorPath": "property-inspector/agent-status.html",
       "States": [
         { "Image": "assets/icons/state-idle", "Name": "Idle" },
         { "Image": "assets/icons/state-thinking", "Name": "Active" },
@@ -43,9 +43,9 @@
     {
       "Name": "Token Counter",
       "UUID": "com.claudedeck.ulanzistudio.claudedeck.tokencounter",
-      "Tooltip": "Displays quota usage percentage and remaining messages",
+      "Tooltip": "Quota gauge that cycles through Both / Claude / Antigravity on press",
       "Icon": "assets/icons/token-counter",
-      "PropertyInspectorPath": "property-inspector/agent-status/inspector.html",
+      "PropertyInspectorPath": "property-inspector/quota.html",
       "States": [
         { "Image": "assets/icons/token-counter", "Name": "Default" }
       ]
@@ -53,9 +53,9 @@
     {
       "Name": "Quick Action",
       "UUID": "com.claudedeck.ulanzistudio.claudedeck.quickaction",
-      "Tooltip": "Trigger quick actions: refresh data, etc.",
+      "Tooltip": "Refresh all providers, open the dashboard or switch pages",
       "Icon": "assets/icons/quick-action",
-      "PropertyInspectorPath": "property-inspector/agent-status/inspector.html",
+      "PropertyInspectorPath": "property-inspector/quick-action.html",
       "States": [
         { "Image": "assets/icons/quick-action", "Name": "Default" }
       ]
@@ -63,11 +63,21 @@
     {
       "Name": "Session Info",
       "UUID": "com.claudedeck.ulanzistudio.claudedeck.sessioninfo",
-      "Tooltip": "Shows session count and usage dashboard on the wide LCD key",
+      "Tooltip": "Claude + Antigravity CLI overview, also for the wide key",
       "Icon": "assets/icons/session-info",
-      "PropertyInspectorPath": "property-inspector/agent-status/inspector.html",
+      "PropertyInspectorPath": "property-inspector/quota.html",
       "States": [
         { "Image": "assets/icons/session-info", "Name": "Default" }
+      ]
+    },
+    {
+      "Name": "Provider Quota",
+      "UUID": "com.claudedeck.ulanzistudio.claudedeck.providerquota",
+      "Tooltip": "Dedicated quota gauge for Claude, Antigravity CLI, or most urgent",
+      "Icon": "assets/icons/token-counter",
+      "PropertyInspectorPath": "property-inspector/quota.html",
+      "States": [
+        { "Image": "assets/icons/token-counter", "Name": "Default" }
       ]
     }
   ]
