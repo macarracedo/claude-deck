@@ -1,5 +1,5 @@
 /**
- * Claude Deck Bridge Server v0.3.1
+ * Claude Deck Bridge Server v0.3.2
  *
  * Multi-provider CodexBar-style HTTP bridge between AI usage providers
  * (Claude, Antigravity CLI, local sessions) and the Ulanzi Studio D200X plugin.
@@ -11,7 +11,7 @@ import { loadConfig, saveConfig, getConfigPath } from './config.js';
 import { AnthropicApiProvider, AntigravityProvider, LocalSessionsProvider } from './providers/index.js';
 import { getSettingsHTML } from './settings-page.js';
 
-const VERSION = '0.3.1';
+const VERSION = '0.3.2';
 const config = loadConfig();
 
 // Provider state

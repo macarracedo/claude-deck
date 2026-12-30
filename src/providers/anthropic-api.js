@@ -304,7 +304,7 @@ export class AnthropicApiProvider {
           'Authorization': `Bearer ${token}`,
           'Accept': 'application/json',
           'anthropic-beta': 'oauth-2025-04-20',
-          'User-Agent': 'claude-deck/0.3.1'
+          'User-Agent': 'claude-deck/0.3.2'
         }
       };
 

@@ -21,6 +21,9 @@ const POLL_TIMEOUT = 4000;
 const REFRESH_TIMEOUT = 30000; // `agy usage` alone may take up to 20s
 const FEEDBACK_MS = 1500;
 const BRIDGE_RETRY_MS = 30000;
+const OFFLINE_AFTER = 2; // consecutive failed polls, so one hiccup doesn't blank the keys
+// Polling at the server's keep-alive timeout reuses sockets just as they close (ECONNRESET).
+const NO_REUSE = { Connection: 'close' };
 
 const $UD = new UlanziApi();
 
@@ -29,6 +32,7 @@ const buttons = new Map();   // context -> { kind, raw, settings, active, cycleI
 let globalSettings = {};
 let providersData = null;    // last GET /api/providers response
 let bridgeConnected = false;
+let failedPolls = 0;
 let pollTimer = null;
 
 function getBridgeUrl() {
@@ -103,12 +107,13 @@ function ensureBridge(failedUrl) {
 async function pollBridge() {
   const url = getBridgeUrl();
   try {
-    const res = await fetch(`${url}/api/providers`, { signal: AbortSignal.timeout(POLL_TIMEOUT) });
+    const res = await fetch(`${url}/api/providers`, { headers: NO_REUSE, signal: AbortSignal.timeout(POLL_TIMEOUT) });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     providersData = await res.json();
     bridgeConnected = true;
+    failedPolls = 0;
   } catch {
-    bridgeConnected = false;
+    if (++failedPolls >= OFFLINE_AFTER) bridgeConnected = false;
     ensureBridge(url);
   }
   renderAll();
@@ -130,7 +135,7 @@ async function refreshProviders() {
   try {
     const res = await fetch(`${getBridgeUrl()}/api/action`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { ...NO_REUSE, 'Content-Type': 'application/json' },
       body: JSON.stringify({ action: 'refresh' }),
       signal: AbortSignal.timeout(REFRESH_TIMEOUT)
     });

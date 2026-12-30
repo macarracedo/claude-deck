@@ -17,6 +17,7 @@ import { WebSocketServer } from 'ws';
 import '../plugin/plugin/settings.js';
 import { buildPlugin } from '../scripts/build-plugin.js';
 import { AnthropicApiProvider } from '../src/providers/anthropic-api.js';
+import { LocalSessionsProvider } from '../src/providers/local-sessions.js';
 import { renderQuota } from '../plugin/plugin/render.js';
 
 const { APP_ID, normalize, pressAction } = globalThis.ClaudeDeckSettings;
@@ -122,7 +123,8 @@ test('Claude polling backs off, reuses fresh readings and survives a restart', a
 // ─── Plugin process ──────────────────────────────────────────────
 let studio, bridge, plugin, socket;
 const mockHome = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-deck-home-'));
-let refreshStale = false, stale = false;
+let refreshStale = false, stale = false, dropNextGet = false;
+let reusedConnections = 0;
 const messages = [];
 
 const icons = (key) => messages
@@ -145,6 +147,12 @@ const saved = (key) => messages.filter((m) => m.cmd === 'paramfromplugin' && m.k
 
 before(async () => {
   bridge = http.createServer((req, res) => {
+    if (req.method === 'GET' && dropNextGet) {
+      dropNextGet = false;
+      req.socket.destroy();
+      return;
+    }
+    if (req.headers.connection !== 'close') reusedConnections++;
     if (req.method === 'POST') stale = refreshStale;
     res.setHeader('Content-Type', 'application/json');
     res.end(JSON.stringify(req.method === 'POST' ? { success: true }
@@ -221,6 +229,35 @@ test('refresh reports success and stale data as an error', async () => {
   refreshStale = true;
   event('run', 'quickaction', 'R');
   await iconMatching('R', /ERROR/);
+});
+
+test('one dropped request does not show the keys as offline', async () => {
+  event('add', 'providerquota', 'D', { param: { provider: 'claude' } });
+  await iconMatching('D', />16%</);
+  const before = icons('D').length;
+  dropNextGet = true;
+  event('run', 'providerquota', 'D');
+  await until(() => !dropNextGet && icons('D').length >= before + 2, 'the failed poll to be drawn');
+  assert.ok(icons('D').slice(before).every((svg) => !/OFFLINE/.test(svg)));
+  assert.equal(reusedConnections, 0, 'reused connections race with the keep-alive timeout');
+});
+
+test('session logs are re-read only when they change', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-deck-logs-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 's1.jsonl');
+  const line = (id, n) => `${JSON.stringify({ timestamp: '2026-01-01T00:00:00Z', message: { id, model: 'm', usage: { input_tokens: n } } })}\n`;
+  fs.writeFileSync(file, line('a', 10));
+
+  const local = new LocalSessionsProvider();
+  const parse = t.mock.method(local, '_parseLog');
+  assert.equal(local.readClaudeCodeLogs(dir)[0].totalTokens, 10);
+  local.readClaudeCodeLogs(dir);
+  assert.equal(parse.mock.callCount(), 1);
+  fs.appendFileSync(file, line('b', 5));
+  assert.equal(local.readClaudeCodeLogs(dir)[0].totalTokens, 15);
+  fs.rmSync(file);
+  assert.equal(local.readClaudeCodeLogs(dir).length, 0);
 });
 
 // ─── Built plugin with its own bridge ────────────────────────────

@@ -14,6 +14,7 @@ export class LocalSessionsProvider {
   constructor(config = {}) {
     this.customPaths = config.paths || [];
     this._sessions = new Map();
+    this._files = new Map(); // path -> { size, mtimeMs, session }, so unchanged logs aren't re-read
     this._listeners = [];
     this._timer = null;
     this.pollInterval = config.pollInterval || 10000;
@@ -32,8 +33,63 @@ export class LocalSessionsProvider {
     });
   }
 
+  /** Session totals from one JSONL log, or null when it has no usage. */
+  _parseLog(full, stat) {
+    const raw = fs.readFileSync(full, 'utf-8').trim();
+    if (!raw) return null;
+    const lines = raw.split('\n');
+    let totalTokensIn = 0;
+    let totalTokensOut = 0;
+    let totalCacheRead = 0;
+    let totalCacheWrite = 0;
+    let model = 'unknown';
+    let lastTimestamp = null;
+    const seenMessageIds = new Set();
+
+    for (const line of lines) {
+      try {
+        const record = JSON.parse(line);
+        const msg = record.message;
+        const usage = msg?.usage || record.usage;
+        if (usage) {
+          // Deduplicate streaming snapshots of the same message ID
+          const msgId = msg?.id;
+          if (msgId && seenMessageIds.has(msgId)) continue;
+          if (msgId) seenMessageIds.add(msgId);
+
+          totalTokensIn += usage.input_tokens || 0;
+          totalTokensOut += usage.output_tokens || 0;
+          totalCacheRead += usage.cache_read_input_tokens || 0;
+          totalCacheWrite += usage.cache_creation_input_tokens || 0;
+        }
+        if (msg?.model) model = msg.model;
+        else if (record.model) model = record.model;
+        if (record.timestamp) lastTimestamp = record.timestamp;
+      } catch { /* skip malformed lines */ }
+    }
+
+    const total = totalTokensIn + totalTokensOut + totalCacheRead + totalCacheWrite;
+    if (total > 0) {
+      return {
+        id: path.basename(full, '.jsonl'),
+        source: 'claude-code',
+        project: path.basename(path.dirname(full)),
+        model,
+        tokensIn: totalTokensIn,
+        tokensOut: totalTokensOut,
+        cacheRead: totalCacheRead,
+        cacheWrite: totalCacheWrite,
+        totalTokens: total,
+        lastActivity: lastTimestamp || stat.mtime.toISOString(),
+        file: full
+      };
+    }
+    return null;
+  }
+
   readClaudeCodeLogs(projectsDir) {
     const sessions = [];
+    const seen = new Map();
     const walkJsonl = (dir, depth = 0) => {
       if (depth > 4) return;
       let entries;
@@ -44,56 +100,13 @@ export class LocalSessionsProvider {
           walkJsonl(full, depth + 1);
         } else if (entry.name.endsWith('.jsonl')) {
           try {
-            const raw = fs.readFileSync(full, 'utf-8').trim();
-            if (!raw) continue;
-            const lines = raw.split('\n');
-            let totalTokensIn = 0;
-            let totalTokensOut = 0;
-            let totalCacheRead = 0;
-            let totalCacheWrite = 0;
-            let model = 'unknown';
-            let lastTimestamp = null;
-            const seenMessageIds = new Set();
-
-            for (const line of lines) {
-              try {
-                const record = JSON.parse(line);
-                const msg = record.message;
-                const usage = msg?.usage || record.usage;
-                if (usage) {
-                  // Deduplicate streaming snapshots of the same message ID
-                  const msgId = msg?.id;
-                  if (msgId && seenMessageIds.has(msgId)) continue;
-                  if (msgId) seenMessageIds.add(msgId);
-
-                  totalTokensIn += usage.input_tokens || 0;
-                  totalTokensOut += usage.output_tokens || 0;
-                  totalCacheRead += usage.cache_read_input_tokens || 0;
-                  totalCacheWrite += usage.cache_creation_input_tokens || 0;
-                }
-                if (msg?.model) model = msg.model;
-                else if (record.model) model = record.model;
-                if (record.timestamp) lastTimestamp = record.timestamp;
-              } catch { /* skip malformed lines */ }
+            const stat = fs.statSync(full);
+            let cached = this._files.get(full);
+            if (!cached || cached.size !== stat.size || cached.mtimeMs !== stat.mtimeMs) {
+              cached = { size: stat.size, mtimeMs: stat.mtimeMs, session: this._parseLog(full, stat) };
             }
-
-            const total = totalTokensIn + totalTokensOut + totalCacheRead + totalCacheWrite;
-            if (total > 0) {
-              const stat = fs.statSync(full);
-              sessions.push({
-                id: path.basename(full, '.jsonl'),
-                source: 'claude-code',
-                project: path.basename(path.dirname(full)),
-                model,
-                tokensIn: totalTokensIn,
-                tokensOut: totalTokensOut,
-                cacheRead: totalCacheRead,
-                cacheWrite: totalCacheWrite,
-                totalTokens: total,
-                lastActivity: lastTimestamp || stat.mtime.toISOString(),
-                file: full
-              });
-            }
+            seen.set(full, cached);
+            if (cached.session) sessions.push(cached.session);
           } catch { /* skip unreadable files */ }
         }
       }
@@ -101,6 +114,7 @@ export class LocalSessionsProvider {
 
     try {
       if (fs.existsSync(projectsDir)) walkJsonl(projectsDir);
+      this._files = seen; // forgets deleted logs
     } catch (e) {
       console.error('[local-sessions] Error reading Claude Code logs:', e.message);
     }
